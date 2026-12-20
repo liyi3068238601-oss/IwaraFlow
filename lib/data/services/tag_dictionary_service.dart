@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -7,18 +8,19 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:iwara_flow/core/constants/iwara_constants.dart';
 import 'package:iwara_flow/core/storage/settings_store.dart';
 import 'package:iwara_flow/data/models/tag_entry.dart';
+import 'package:iwara_flow/data/models/video.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-/// 中英日标签词典服务：内置离线精选词典，并支持联网同步社区 3000+ 标签库。
+/// 中英日标签词典服务：内置完整离线词典，并支持联网同步社区 3000+ 标签库。
 class TagDictionaryService extends ChangeNotifier {
   TagDictionaryService({
     SettingsStore? settings,
     Future<String> Function()? assetLoader,
     Future<Directory> Function()? cacheDirectoryProvider,
-  })  : _settings = settings,
-        _assetLoader = assetLoader,
-        _cacheDirectoryProvider = cacheDirectoryProvider;
+  }) : _settings = settings,
+       _assetLoader = assetLoader,
+       _cacheDirectoryProvider = cacheDirectoryProvider;
 
   final SettingsStore? _settings;
   final Future<String> Function()? _assetLoader;
@@ -51,28 +53,23 @@ class TagDictionaryService extends ChangeNotifier {
     final cacheFile = await _cachedDictFile();
     if (cacheFile != null && await cacheFile.exists()) {
       try {
-        final raw = await cacheFile.readAsString();
-        _loadFromJsonString(raw);
-        if (_entriesById.isNotEmpty) {
-          _loaded = true;
-          notifyListeners();
-          return;
-        }
-      } catch (_) {}
+        _loadFromJsonString(await cacheFile.readAsString());
+      } on FileSystemException {
+        // 无法读取缓存时使用内置词典。
+      } on FormatException {
+        // 缓存损坏时使用内置词典。
+      }
     }
 
-    try {
-      final raw = _assetLoader != null
-          ? await _assetLoader()
-          : await rootBundle.loadString(IwaraConstants.bundledTagDictAsset);
-      _loadFromJsonString(raw);
-    } finally {
-      _loaded = true;
-      notifyListeners();
-    }
+    final raw = _assetLoader != null
+        ? await _assetLoader()
+        : await rootBundle.loadString(IwaraConstants.bundledTagDictAsset);
+    _loadFromJsonString(raw, onlyIfLarger: true);
+    _loaded = true;
+    notifyListeners();
   }
 
-  void _loadFromJsonString(String raw) {
+  void _loadFromJsonString(String raw, {bool onlyIfLarger = false}) {
     final decoded = jsonDecode(raw);
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('标签词典 JSON 根节点格式无效');
@@ -82,25 +79,36 @@ class TagDictionaryService extends ChangeNotifier {
       throw const FormatException('标签词典缺少 tags 字段');
     }
 
+    if (onlyIfLarger && tagsRaw.length <= count) return;
     final next = <String, TagEntry>{};
     for (final entry in tagsRaw.entries) {
       final value = entry.value;
       if (value is! Map<String, dynamic>) continue;
       final names = value['n'];
-      final namesMap =
-          names is Map<String, dynamic> ? names : const <String, dynamic>{};
+      final namesMap = names is Map<String, dynamic>
+          ? names
+          : const <String, dynamic>{};
       final id = entry.key.trim();
       if (id.isEmpty) continue;
       next[id.toLowerCase()] = TagEntry(
         id: id,
         type: value['y']?.toString() ?? 'general',
-        sensitive: (value['s'] as num?)?.toInt() == 1,
+        sensitive: value['s'] == 1,
+        zhTw: namesMap['zh-TW']?.toString() ?? '',
+        group: value['g']?.toString() ?? '',
+        subGroup: value['u']?.toString() ?? '',
+        rank: int.tryParse(value['r'].toString()) ?? 1,
+        alias: value['a']?.toString(),
+        hidden: value['h'] == 1,
         zhCn: namesMap['zh-CN']?.toString() ?? '',
         ja: namesMap['ja']?.toString() ?? '',
         en: namesMap['en']?.toString() ?? '',
       );
     }
 
+    if (next.isEmpty) throw const FormatException('标签词典为空');
+    if (onlyIfLarger && next.length <= count) return;
+    _browsable = null;
     _entriesById
       ..clear()
       ..addAll(next);
@@ -121,12 +129,12 @@ class TagDictionaryService extends ChangeNotifier {
 
   /// 在本地词典中按英文 ID、中文、日文或英文全称进行模糊搜索。
   List<TagEntry> searchLocal(String query, {int limit = 20}) {
-    final trimmed = query.trim();
+    final trimmed = TagEntry.normalize(query);
     if (trimmed.isEmpty) return const <TagEntry>[];
 
     final scored = <({TagEntry entry, int score})>[];
     for (final entry in _entriesById.values) {
-      final score = entry.matchScore(trimmed);
+      final score = entry.scoreNormalized(trimmed);
       if (score > 0) {
         scored.add((entry: entry, score: score));
       }
@@ -135,10 +143,63 @@ class TagDictionaryService extends ChangeNotifier {
     scored.sort((a, b) {
       final scoreDiff = b.score.compareTo(a.score);
       if (scoreDiff != 0) return scoreDiff;
-      return a.entry.id.compareTo(b.entry.id);
+      return _compareRank(a.entry, b.entry);
     });
 
     return scored.take(limit).map((e) => e.entry).toList();
+  }
+
+  static int _compareRank(TagEntry a, TagEntry b) {
+    final rankDiff = b.rank.compareTo(a.rank);
+    if (rankDiff != 0) return rankDiff;
+    if (a.isAlias != b.isAlias) return a.isAlias ? 1 : -1;
+    return a.id.compareTo(b.id);
+  }
+
+  List<TagEntry>? _browsable;
+  List<TagEntry> get _ranked =>
+      _browsable ??= _entriesById.values.where((e) => e.isBrowsable).toList()
+        ..sort(_compareRank);
+
+  List<TagEntry> hotTags({int limit = 10}) {
+    const curated = [
+      'genshin_impact',
+      'honkai_star_rail',
+      'blue_archive',
+      'hatsune_miku',
+      'mikumikudance',
+      'firefly',
+      'raiden_shogun',
+      'furina',
+      'azur_lane',
+      'zenless_zone_zero',
+    ];
+    final hot = curated
+        .map(lookup)
+        .whereType<TagEntry>()
+        .where((e) => e.isBrowsable);
+    return hot
+        .followedBy(_ranked.where((e) => !curated.contains(e.id)))
+        .take(limit)
+        .toList();
+  }
+
+  List<TagEntry> discoverTags({int count = 10, int seed = 0}) {
+    final candidates = [..._ranked]..shuffle(Random(seed));
+    return candidates.take(count).toList();
+  }
+
+  void registerObservedTags(Iterable<TagItem> tags) {
+    final previousCount = count;
+    for (final tag in tags) {
+      final id = tag.id.trim();
+      if (id.isEmpty) continue;
+      _entriesById.putIfAbsent(
+        id.toLowerCase(),
+        () => TagEntry(id: id, type: tag.type, sensitive: tag.sensitive),
+      );
+    }
+    if (count != previousCount) notifyListeners();
   }
 
   /// 从 jsDelivr CDN 下载并更新完整社区多语言标签库（MIT 协议）。

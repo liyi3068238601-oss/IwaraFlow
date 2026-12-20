@@ -83,6 +83,8 @@ class IwaraUser {
     this.avatar,
     this.role = '',
     this.premium = false,
+    this.createdAt,
+    this.seenAt,
   });
 
   final String id;
@@ -91,6 +93,8 @@ class IwaraUser {
   final UserAvatar? avatar;
   final String role;
   final bool premium;
+  final DateTime? createdAt;
+  final DateTime? seenAt;
 
   String get displayName =>
       name.trim().isNotEmpty ? name.trim() : username.trim();
@@ -104,6 +108,36 @@ class IwaraUser {
     return '${IwaraConstants.imageBaseUrl}/image/avatar/${av.id}/$fileName';
   }
 
+  String get avatarFallbackUrl {
+    final av = avatar;
+    if (av == null || av.id.isEmpty || av.name.isEmpty) {
+      return '';
+    }
+    final fileName = av.name.contains('.') ? av.name : '${av.name}.jpg';
+    return '${IwaraConstants.imageBaseUrl}/image/original/${av.id}/$fileName';
+  }
+
+  IwaraUser copyWith({
+    String? name,
+    String? username,
+    UserAvatar? avatar,
+    String? role,
+    bool? premium,
+    DateTime? createdAt,
+    DateTime? seenAt,
+  }) {
+    return IwaraUser(
+      id: id,
+      name: name ?? this.name,
+      username: username ?? this.username,
+      avatar: avatar ?? this.avatar,
+      role: role ?? this.role,
+      premium: premium ?? this.premium,
+      createdAt: createdAt ?? this.createdAt,
+      seenAt: seenAt ?? this.seenAt,
+    );
+  }
+
   factory IwaraUser.fromJson(Map<String, dynamic> json) {
     final avatarRaw = json['avatar'];
     return IwaraUser(
@@ -115,6 +149,8 @@ class IwaraUser {
           : null,
       role: json['role']?.toString() ?? '',
       premium: _toBool(json['premium']),
+      createdAt: _parseDate(json['createdAt']),
+      seenAt: _parseDate(json['seenAt']),
     );
   }
 
@@ -125,6 +161,8 @@ class IwaraUser {
         'avatar': avatar?.toJson(),
         'role': role,
         'premium': premium,
+        if (createdAt != null) 'createdAt': createdAt!.toIso8601String(),
+        if (seenAt != null) 'seenAt': seenAt!.toIso8601String(),
       };
 }
 

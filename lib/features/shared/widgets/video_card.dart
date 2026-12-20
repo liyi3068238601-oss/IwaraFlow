@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:iwara_flow/core/network/iwara_api_client.dart';
 import 'package:iwara_flow/core/utils/format_utils.dart';
 import 'package:iwara_flow/data/models/video.dart';
+import 'package:iwara_flow/features/shared/widgets/sakura_glass.dart';
 import 'package:provider/provider.dart';
 
 class VideoCard extends StatelessWidget {
@@ -10,24 +11,34 @@ class VideoCard extends StatelessWidget {
     super.key,
     required this.video,
     required this.onTap,
+    this.onAuthorTap,
     this.onLongPress,
+    this.onMorePressed,
+    this.highlightBadge,
   });
 
   final VideoItem video;
+  final String? highlightBadge;
   final VoidCallback onTap;
+  final VoidCallback? onAuthorTap;
   final VoidCallback? onLongPress;
+  final VoidCallback? onMorePressed;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final apiClient = context.read<IwaraApiClient?>();
-    final mediaHeaders = apiClient?.cachedMediaHeaders() ?? const <String, String>{};
+    final mediaHeaders =
+        apiClient?.cachedMediaHeaders() ?? const <String, String>{};
     final thumbUrl = video.thumbnailUrl;
-    final avatarUrl = video.user?.avatarUrl ?? '';
+    final popular = video.numLikes >= 500;
+    final hasComments = video.numComments > 0;
+    final muted = theme.colorScheme.onSurfaceVariant;
     final duration = video.formattedDuration;
+    final dateText = FormatUtils.formatTimelineDate(video.createdAt);
 
-    return Card(
-      clipBehavior: Clip.antiAlias,
+    return SakuraGlassCard(
+      borderRadius: 10,
       child: InkWell(
         onTap: onTap,
         onLongPress: onLongPress,
@@ -35,7 +46,7 @@ class VideoCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             AspectRatio(
-              aspectRatio: 16 / 9,
+              aspectRatio: 16 / 10,
               child: Stack(
                 fit: StackFit.expand,
                 children: <Widget>[
@@ -46,115 +57,189 @@ class VideoCard extends StatelessWidget {
                       fit: BoxFit.cover,
                       placeholder: (_, _) => Container(
                         color: theme.colorScheme.surfaceContainerHighest,
-                        child: const Center(
-                          child: Icon(Icons.movie_outlined, size: 28, color: Colors.white24),
+                        child: Center(
+                          child: Icon(
+                            Icons.movie_outlined,
+                            size: 28,
+                            color: muted,
+                          ),
                         ),
                       ),
                       errorWidget: (_, _, _) => Container(
                         color: theme.colorScheme.surfaceContainerHighest,
-                        child: const Center(
-                          child: Icon(Icons.broken_image_outlined, size: 28, color: Colors.white30),
+                        child: Center(
+                          child: Icon(
+                            Icons.broken_image_outlined,
+                            size: 28,
+                            color: muted,
+                          ),
                         ),
                       ),
                     )
                   else
                     Container(
                       color: theme.colorScheme.surfaceContainerHighest,
-                      child: const Center(
-                        child: Icon(Icons.play_circle_outline, size: 32, color: Colors.white30),
+                      child: Center(
+                        child: Icon(
+                          Icons.play_circle_outline,
+                          size: 32,
+                          color: muted,
+                        ),
                       ),
                     ),
-                  if (video.isEcchi || video.isExternalVideo)
-                    Positioned(
-                      top: 6,
-                      left: 6,
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: [0.52, 1],
+                        colors: [Colors.transparent, Color(0xB8000000)],
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    top: 5,
+                    left: 5,
+                    right: 5,
+                    child: Row(
+                      children: [
+                        if (video.isEcchi)
+                          _OverlayBadge(
+                            text: 'R18',
+                            color: theme.colorScheme.primary,
+                          ),
+                        if (video.isExternalVideo) ...[
+                          if (video.isEcchi) const SizedBox(width: 3),
+                          const _OverlayBadge(
+                            text: '外链',
+                            color: Color(0xCC276EAB),
+                          ),
+                        ],
+                        if (highlightBadge != null)
+                          Expanded(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerRight,
+                              child: _OverlayBadge(
+                                text: highlightBadge!,
+                                color: theme.colorScheme.primary,
+                              ),
+                            ),
+                          )
+                        else if (dateText.isNotEmpty)
+                          Expanded(
+                            child: FittedBox(
+                              alignment: Alignment.centerRight,
+                              fit: BoxFit.scaleDown,
+                              child: _OverlayBadge(
+                                text: dateText,
+                                color: const Color(0x78000000),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  Positioned(
+                    left: 7,
+                    right: 7,
+                    bottom: 5,
+                    child: DefaultTextStyle.merge(
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                      ),
                       child: Row(
-                        children: <Widget>[
-                          if (video.isEcchi)
-                            _OverlayBadge(
-                              text: 'R18',
-                              color: theme.colorScheme.primary,
+                        children: [
+                          Expanded(
+                            child: FittedBox(
+                              alignment: Alignment.centerLeft,
+                              fit: BoxFit.scaleDown,
+                              child: Row(
+                                children: [
+                                  const Icon(
+                                    Icons.play_circle_outline_rounded,
+                                    color: Colors.white,
+                                    size: 14,
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Text(FormatUtils.formatCount(video.numViews)),
+                                  const SizedBox(width: 9),
+                                  Icon(
+                                    hasComments
+                                        ? Icons.chat_bubble_outline_rounded
+                                        : Icons.favorite_border_rounded,
+                                    size: 12,
+                                    color: Colors.white,
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    FormatUtils.formatCount(
+                                      hasComments
+                                          ? video.numComments
+                                          : video.numLikes,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                          if (video.isExternalVideo) ...<Widget>[
-                            if (video.isEcchi) const SizedBox(width: 4),
-                            const _OverlayBadge(
-                              text: '外链',
-                              color: Color(0xFF0284C7),
-                            ),
+                          ),
+                          if (duration != null) ...[
+                            const SizedBox(width: 4),
+                            Text(duration),
                           ],
                         ],
                       ),
                     ),
-                  if (duration != null)
-                    Positioned(
-                      right: 6,
-                      bottom: 6,
-                      child: _OverlayBadge(
-                        text: duration,
-                        color: const Color(0xBB000000),
-                      ),
-                    ),
+                  ),
                 ],
               ),
             ),
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                padding: const EdgeInsets.fromLTRB(7, 5, 2, 3),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: <Widget>[
-                    Text(
-                      video.displayTitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                        height: 1.25,
+                  children: [
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: Text(
+                          video.displayTitle,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.24,
+                          ),
+                        ),
                       ),
                     ),
                     Row(
-                      children: <Widget>[
-                        _UserAvatarThumb(
-                          avatarUrl: avatarUrl,
-                          headers: mediaHeaders,
-                        ),
-                        const SizedBox(width: 6),
+                      children: [
                         Expanded(
-                          child: Text(
-                            video.user?.displayName ?? '未知作者',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
+                          child: _buildAuthorSection(theme, muted, popular),
+                        ),
+                        if (onMorePressed != null)
+                          IconButton(
+                            tooltip: '更多操作',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints.tightFor(
+                              width: 24,
+                              height: 22,
+                            ),
+                            style: IconButton.styleFrom(
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: onMorePressed,
+                            icon: Icon(
+                              Icons.more_vert_rounded,
+                              color: muted,
+                              size: 15.5,
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 4),
-                        Icon(
-                          Icons.play_arrow_rounded,
-                          size: 13,
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                        Text(
-                          FormatUtils.formatCount(video.numViews),
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Icon(
-                          Icons.favorite_rounded,
-                          size: 12,
-                          color: theme.colorScheme.primary.withValues(alpha: 0.85),
-                        ),
-                        const SizedBox(width: 2),
-                        Text(
-                          FormatUtils.formatCount(video.numLikes),
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
                       ],
                     ),
                   ],
@@ -163,6 +248,63 @@ class VideoCard extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildAuthorSection(ThemeData theme, Color muted, bool popular) {
+    final canTapAuthor =
+        onAuthorTap != null && (video.user?.id.trim().isNotEmpty ?? false);
+    final authorRow = Row(
+      children: [
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 62),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 0.5),
+              decoration: BoxDecoration(
+                color: popular ? const Color(0x27FF916C) : null,
+                border: popular
+                    ? null
+                    : Border.all(color: muted.withValues(alpha: 0.65)),
+                borderRadius: BorderRadius.circular(3),
+              ),
+              child: Text(
+                popular ? '${FormatUtils.formatCount(video.numLikes)}赞' : 'UP',
+                style: TextStyle(
+                  fontSize: popular ? 9.5 : 8,
+                  height: 1.1,
+                  color: popular
+                      ? (theme.brightness == Brightness.dark
+                            ? const Color(0xFFFFB6A0)
+                            : const Color(0xFFC8543B))
+                      : muted,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 4),
+        Expanded(
+          child: Text(
+            video.user?.displayName ?? '未知作者',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: muted, fontSize: 11, height: 1.15),
+          ),
+        ),
+      ],
+    );
+
+    if (!canTapAuthor) return authorRow;
+    return InkWell(
+      borderRadius: BorderRadius.circular(6),
+      onTap: onAuthorTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 1, horizontal: 2),
+        child: authorRow,
       ),
     );
   }
@@ -189,39 +331,6 @@ class _OverlayBadge extends StatelessWidget {
           fontSize: 10,
           fontWeight: FontWeight.w700,
           letterSpacing: 0.2,
-        ),
-      ),
-    );
-  }
-}
-
-class _UserAvatarThumb extends StatelessWidget {
-  const _UserAvatarThumb({
-    required this.avatarUrl,
-    required this.headers,
-  });
-
-  final String avatarUrl;
-  final Map<String, String> headers;
-
-  @override
-  Widget build(BuildContext context) {
-    if (avatarUrl.isEmpty) {
-      return const CircleAvatar(
-        radius: 9,
-        child: Icon(Icons.person, size: 11),
-      );
-    }
-    return ClipOval(
-      child: CachedNetworkImage(
-        imageUrl: avatarUrl,
-        httpHeaders: headers,
-        width: 18,
-        height: 18,
-        fit: BoxFit.cover,
-        errorWidget: (_, _, _) => const CircleAvatar(
-          radius: 9,
-          child: Icon(Icons.person, size: 11),
         ),
       ),
     );

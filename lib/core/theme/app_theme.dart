@@ -1,137 +1,118 @@
 import 'package:flutter/material.dart';
+import 'package:iwara_flow/features/shared/widgets/sakura_page_route.dart';
 
 class AppTheme {
   const AppTheme._();
 
-  static const Color cinemaCanvas = Color(0xFF0D0E12);
-  static const Color cinemaSurface = Color(0xFF161821);
-  static const Color cinemaCard = Color(0xFF1D202C);
-  static const Color accentRose = Color(0xFFFF4D8D);
-  static const Color accentCyan = Color(0xFF38BDF8);
-
-  static ThemeData dark() {
-    const colorScheme = ColorScheme.dark(
-      primary: accentRose,
+  static ThemeData light() => _build(
+    const ColorScheme.light(
+      primary: Color(0xFFFB7299),
       onPrimary: Colors.white,
-      secondary: accentCyan,
-      onSecondary: Color(0xFF06131D),
-      surface: cinemaSurface,
-      onSurface: Color(0xFFF3F4F6),
-      surfaceContainerHighest: cinemaCard,
-      onSurfaceVariant: Color(0xFF9CA3AF),
-      outline: Color(0xFF2D3142),
-      error: Color(0xFFF87171),
-    );
+      secondary: Color(0xFFE05288),
+      secondaryContainer: Color(0xFFFFDDE9),
+      onSecondaryContainer: Color(0xFFA12F5A),
+      surface: Color(0xFFFDF8FA),
+      onSurface: Color(0xFF271F28),
+      surfaceContainerHighest: Color(0xFFFCEEF4),
+      onSurfaceVariant: Color(0xFF786B75),
+      outline: Color(0xFFF4D5E2),
+      outlineVariant: Color(0xFFF4D5E2),
+    ),
+    const Color(0xFFFFF7FA),
+  );
 
+  static ThemeData dark() => _build(
+    const ColorScheme.dark(
+      primary: Color(0xFFFF74A4),
+      onPrimary: Color(0xFF3E1026),
+      secondary: Color(0xFF67C6FF),
+      secondaryContainer: Color(0xFF50273E),
+      onSecondaryContainer: Color(0xFFFFB3CE),
+      surface: Color(0xFF1B1522),
+      onSurface: Color(0xFFF9F0F6),
+      surfaceContainerHighest: Color(0xFF261E30),
+      onSurfaceVariant: Color(0xFFC3B4C6),
+      outline: Color(0xFF3A2D46),
+      outlineVariant: Color(0xFF3A2D46),
+    ),
+    const Color(0xFF130F17),
+  );
+
+  static ThemeData _build(ColorScheme colors, Color canvas) {
+    final dark = colors.brightness == Brightness.dark;
+    final card = dark ? const Color(0xA021192A) : const Color(0xAAFFFFFF);
+    final selected = colors.primary.withValues(alpha: 0.17);
     return ThemeData(
       useMaterial3: true,
-      brightness: Brightness.dark,
-      colorScheme: colorScheme,
-      scaffoldBackgroundColor: cinemaCanvas,
+      colorScheme: colors,
+      scaffoldBackgroundColor: canvas,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: <TargetPlatform, PageTransitionsBuilder>{
+          TargetPlatform.android: SakuraPageTransitionsBuilder(),
+          TargetPlatform.iOS: SakuraPageTransitionsBuilder(),
+          TargetPlatform.windows: SakuraPageTransitionsBuilder(),
+          TargetPlatform.macOS: SakuraPageTransitionsBuilder(),
+          TargetPlatform.linux: SakuraPageTransitionsBuilder(),
+        },
+      ),
       cardTheme: CardThemeData(
-        color: cinemaCard,
+        color: card,
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: const BorderSide(color: Color(0x1FFFFFFF), width: 0.8),
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide.none,
         ),
       ),
-      appBarTheme: const AppBarTheme(
-        backgroundColor: cinemaCanvas,
-        foregroundColor: Color(0xFFF3F4F6),
+      appBarTheme: AppBarTheme(
+        backgroundColor: canvas,
+        foregroundColor: colors.onSurface,
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
       ),
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: cinemaSurface,
-        indicatorColor: accentRose.withValues(alpha: 0.18),
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        height: 64,
+        indicatorColor: selected,
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
-          final selected = states.contains(WidgetState.selected);
+          final active = states.contains(WidgetState.selected);
           return TextStyle(
             fontSize: 12,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-            color: selected ? accentRose : const Color(0xFF9CA3AF),
+            fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+            color: active ? colors.primary : colors.onSurfaceVariant,
           );
         }),
-        iconTheme: WidgetStateProperty.resolveWith((states) {
-          final selected = states.contains(WidgetState.selected);
-          return IconThemeData(
-            color: selected ? accentRose : const Color(0xFF9CA3AF),
-          );
-        }),
+        iconTheme: WidgetStateProperty.resolveWith(
+          (states) => IconThemeData(
+            color: states.contains(WidgetState.selected)
+                ? colors.primary
+                : colors.onSurfaceVariant,
+          ),
+        ),
+      ),
+      segmentedButtonTheme: SegmentedButtonThemeData(
+        style: ButtonStyle(
+          side: const WidgetStatePropertyAll(BorderSide.none),
+          backgroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.selected)
+                ? selected
+                : colors.onSurface.withValues(alpha: 0.045),
+          ),
+        ),
       ),
       chipTheme: ChipThemeData(
-        backgroundColor: cinemaCard,
-        selectedColor: accentRose.withValues(alpha: 0.22),
-        side: const BorderSide(color: Color(0x26FFFFFF)),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-        ),
+        backgroundColor: colors.onSurface.withValues(alpha: 0.045),
+        selectedColor: selected,
+        side: BorderSide.none,
+        shape: const StadiumBorder(),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: cinemaCard,
+        fillColor: colors.surfaceContainerHighest.withValues(alpha: 0.78),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide.none,
-        ),
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 14,
-          vertical: 12,
-        ),
-      ),
-    );
-  }
-
-  static ThemeData light() {
-    const colorScheme = ColorScheme.light(
-      primary: Color(0xFFE11D62),
-      onPrimary: Colors.white,
-      secondary: Color(0xFF0284C7),
-      onSecondary: Colors.white,
-      surface: Color(0xFFFFFFFF),
-      onSurface: Color(0xFF111827),
-      surfaceContainerHighest: Color(0xFFF1F5F9),
-      onSurfaceVariant: Color(0xFF64748B),
-      outline: Color(0xFFE2E8F0),
-    );
-
-    return ThemeData(
-      useMaterial3: true,
-      brightness: Brightness.light,
-      colorScheme: colorScheme,
-      scaffoldBackgroundColor: const Color(0xFFF8FAFC),
-      cardTheme: CardThemeData(
-        color: Colors.white,
-        elevation: 0,
-        margin: EdgeInsets.zero,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: const BorderSide(color: Color(0xFFE2E8F0), width: 0.9),
-        ),
-      ),
-      appBarTheme: const AppBarTheme(
-        backgroundColor: Color(0xFFF8FAFC),
-        foregroundColor: Color(0xFF111827),
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        centerTitle: false,
-      ),
-      chipTheme: ChipThemeData(
-        backgroundColor: const Color(0xFFF1F5F9),
-        selectedColor: const Color(0xFFE11D62).withValues(alpha: 0.14),
-        side: const BorderSide(color: Color(0xFFE2E8F0)),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-        ),
-      ),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: const Color(0xFFF1F5F9),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(16),
           borderSide: BorderSide.none,
         ),
         contentPadding: const EdgeInsets.symmetric(

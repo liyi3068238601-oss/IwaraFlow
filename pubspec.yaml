@@ -75,6 +75,7 @@ flutter:
 
   assets:
     - assets/data/tags_zh_en.json
+    - assets/data/LoveIwara-LICENSE.txt
 
   # To add assets to your application, add an assets section, like this:
   # assets:

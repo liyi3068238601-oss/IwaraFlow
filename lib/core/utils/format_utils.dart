@@ -62,4 +62,15 @@ class FormatUtils {
     if (diff.inDays < 7) return '${diff.inDays}天前';
     return DateFormat('yyyy-MM-dd').format(dt.toLocal());
   }
+
+  /// 时间线展示用日期：同年显示 `M月d日`，跨年显示 `yyyy-MM-dd` 便于辨识年份。
+  static String formatTimelineDate(DateTime? dt, {DateTime? now}) {
+    if (dt == null) return '';
+    final local = dt.toLocal();
+    final ref = (now ?? DateTime.now()).toLocal();
+    if (local.year == ref.year) {
+      return '${local.month}月${local.day}日';
+    }
+    return DateFormat('yyyy-MM-dd').format(local);
+  }
 }

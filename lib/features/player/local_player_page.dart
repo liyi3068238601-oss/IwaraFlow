@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:iwara_flow/core/storage/settings_store.dart';
 import 'package:iwara_flow/core/utils/format_utils.dart';
 import 'package:iwara_flow/data/models/download_task.dart';
@@ -17,40 +18,36 @@ class LocalPlayerPage extends StatelessWidget {
     final dict = context.watch<TagDictionaryService>();
     final theme = Theme.of(context);
 
-    return Scaffold(
-      body: SafeArea(
-        child: Column(
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: const SystemUiOverlayStyle(
+        statusBarColor: Colors.black,
+        statusBarIconBrightness: Brightness.light,
+        statusBarBrightness: Brightness.dark,
+      ),
+      child: Scaffold(
+        body: Column(
           children: <Widget>[
-            AspectRatio(
-              aspectRatio: 16 / 9,
-              child: Stack(
-                children: <Widget>[
-                  Positioned.fill(
-                    child: GestureVideoPlayer(
-                      title: task.title,
-                      localFilePath: task.savePath,
-                      initialSpeed: settings.defaultPlaybackSpeed,
-                    ),
+            Container(
+              width: double.infinity,
+              color: Colors.black,
+              child: SafeArea(
+                bottom: false,
+                child: AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: GestureVideoPlayer(
+                    title: task.title,
+                    localFilePath: task.savePath,
+                    initialSpeed: settings.defaultPlaybackSpeed,
+                    onBack: () => Navigator.of(context).pop(),
                   ),
-                  Positioned(
-                    top: 8,
-                    left: 8,
-                    child: Material(
-                      color: Colors.black54,
-                      shape: const CircleBorder(),
-                      child: IconButton(
-                        color: Colors.white,
-                        icon: const Icon(Icons.arrow_back_rounded),
-                        onPressed: () => Navigator.of(context).pop(),
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
             Expanded(
-              child: ListView(
-                padding: const EdgeInsets.all(16),
+              child: SafeArea(
+                top: false,
+                child: ListView(
+                  padding: const EdgeInsets.all(16),
                 children: <Widget>[
                   Text(
                     task.title,
@@ -102,9 +99,10 @@ class LocalPlayerPage extends StatelessWidget {
                 ],
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
+    ),
     );
   }
 }

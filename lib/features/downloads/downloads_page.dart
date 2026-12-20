@@ -8,6 +8,7 @@ import 'package:iwara_flow/data/models/download_task.dart';
 import 'package:iwara_flow/data/services/download_manager.dart';
 import 'package:iwara_flow/data/services/tag_dictionary_service.dart';
 import 'package:iwara_flow/features/player/local_player_page.dart';
+import 'package:iwara_flow/features/shared/widgets/sakura_glass.dart';
 import 'package:provider/provider.dart';
 
 class DownloadsPage extends StatefulWidget {
@@ -40,20 +41,31 @@ class _DownloadsPageState extends State<DownloadsPage> {
 
     return DefaultTabController(
       length: 2,
-      child: Scaffold(
-        appBar: AppBar(
-          title: const Text('离线与本地库'),
-          bottom: TabBar(
-            tabs: <Widget>[
-              Tab(text: '下载队列 (${queueTasks.length})'),
-              Tab(text: '本地视频库 (${manager.completedTasks.length})'),
-            ],
+      child: SakuraPage(
+        header: [
+          (
+            height: kToolbarHeight,
+            child: AppBar(
+              primary: false,
+              backgroundColor: Colors.transparent,
+              title: const Text('离线与本地库'),
+            ),
           ),
-        ),
-        body: TabBarView(
+          (
+            height: 48,
+            child: TabBar(
+              tabs: <Widget>[
+                Tab(text: '下载队列 (${queueTasks.length})'),
+                Tab(text: '本地视频库 (${manager.completedTasks.length})'),
+              ],
+            ),
+          ),
+        ],
+        body: (insets) => TabBarView(
           children: <Widget>[
-            _QueueTab(tasks: queueTasks),
+            _QueueTab(tasks: queueTasks, insets: insets),
             _LocalLibraryTab(
+              insets: insets,
               tasks: completedTasks,
               totalCount: manager.completedTasks.length,
               totalBytes: manager.totalLocalStorageBytes,
@@ -67,26 +79,25 @@ class _DownloadsPageState extends State<DownloadsPage> {
 }
 
 class _QueueTab extends StatelessWidget {
-  const _QueueTab({required this.tasks});
+  const _QueueTab({required this.tasks, required this.insets});
+  final EdgeInsets insets;
 
   final List<DownloadTask> tasks;
 
   @override
   Widget build(BuildContext context) {
     if (tasks.isEmpty) {
-      return const Center(
-        child: Text('暂无进行中或等待中的下载任务\n可在视频详情页点击「离线下载」添加'),
-      );
+      return const Center(child: Text('暂无进行中或等待中的下载任务\n可在视频详情页点击「离线下载」添加'));
     }
 
     final manager = context.read<DownloadManager>();
     final headers =
         context.read<IwaraApiClient?>()?.cachedMediaHeaders() ??
-            const <String, String>{};
+        const <String, String>{};
     final theme = Theme.of(context);
 
     return ListView.separated(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(12) + insets,
       itemCount: tasks.length,
       separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (context, index) {
@@ -124,7 +135,9 @@ class _QueueTab extends StatelessWidget {
                               if (task.status == DownloadStatus.downloading &&
                                   task.speedBytesPerSec > 0)
                                 _MiniTag(
-                                  FormatUtils.formatSpeed(task.speedBytesPerSec),
+                                  FormatUtils.formatSpeed(
+                                    task.speedBytesPerSec,
+                                  ),
                                 ),
                             ],
                           ),
@@ -155,7 +168,8 @@ class _QueueTab extends StatelessWidget {
                 ),
                 const SizedBox(height: 10),
                 LinearProgressIndicator(
-                  value: (task.status == DownloadStatus.fetchingUrl ||
+                  value:
+                      (task.status == DownloadStatus.fetchingUrl ||
                           (task.status == DownloadStatus.downloading &&
                               task.totalBytes <= 0))
                       ? null
@@ -168,7 +182,7 @@ class _QueueTab extends StatelessWidget {
                     Text(
                       task.totalBytes > 0
                           ? '${FormatUtils.formatBytes(task.downloadedBytes)} / '
-                              '${FormatUtils.formatBytes(task.totalBytes)}'
+                                '${FormatUtils.formatBytes(task.totalBytes)}'
                           : FormatUtils.formatBytes(task.downloadedBytes),
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
@@ -204,7 +218,9 @@ class _QueueTab extends StatelessWidget {
 }
 
 class _LocalLibraryTab extends StatelessWidget {
+  final EdgeInsets insets;
   const _LocalLibraryTab({
+    required this.insets,
     required this.tasks,
     required this.totalCount,
     required this.totalBytes,
@@ -221,19 +237,21 @@ class _LocalLibraryTab extends StatelessWidget {
     final manager = context.read<DownloadManager>();
     final headers =
         context.read<IwaraApiClient?>()?.cachedMediaHeaders() ??
-            const <String, String>{};
+        const <String, String>{};
     final theme = Theme.of(context);
 
     return Column(
       children: <Widget>[
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+          padding: EdgeInsets.fromLTRB(12, 12 + insets.top, 12, 6),
           child: Column(
             children: <Widget>[
               Container(
                 width: double.infinity,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
                 decoration: BoxDecoration(
                   color: theme.colorScheme.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(12),
@@ -271,7 +289,7 @@ class _LocalLibraryTab extends StatelessWidget {
           child: tasks.isEmpty
               ? const Center(child: Text('本地视频库暂无内容'))
               : ListView.separated(
-                  padding: const EdgeInsets.all(12),
+                  padding: EdgeInsets.fromLTRB(12, 12, 12, 12 + insets.bottom),
                   itemCount: tasks.length,
                   separatorBuilder: (_, _) => const SizedBox(height: 10),
                   itemBuilder: (context, index) {
@@ -306,8 +324,8 @@ class _LocalLibraryTab extends StatelessWidget {
                                       overflow: TextOverflow.ellipsis,
                                       style: theme.textTheme.bodyMedium
                                           ?.copyWith(
-                                        fontWeight: FontWeight.w600,
-                                      ),
+                                            fontWeight: FontWeight.w600,
+                                          ),
                                     ),
                                     const SizedBox(height: 4),
                                     Text(
@@ -315,17 +333,18 @@ class _LocalLibraryTab extends StatelessWidget {
                                       '${FormatUtils.formatBytes(task.totalBytes)}',
                                       style: theme.textTheme.labelSmall
                                           ?.copyWith(
-                                        color:
-                                            theme.colorScheme.onSurfaceVariant,
-                                      ),
+                                            color: theme
+                                                .colorScheme
+                                                .onSurfaceVariant,
+                                          ),
                                     ),
                                     if (!exists)
                                       Text(
                                         '文件已从存储中移除',
                                         style: theme.textTheme.labelSmall
                                             ?.copyWith(
-                                          color: theme.colorScheme.error,
-                                        ),
+                                              color: theme.colorScheme.error,
+                                            ),
                                       ),
                                   ],
                                 ),
@@ -333,11 +352,8 @@ class _LocalLibraryTab extends StatelessWidget {
                               IconButton(
                                 tooltip: '删除本地文件',
                                 icon: const Icon(Icons.delete_outline_rounded),
-                                onPressed: () => _confirmDelete(
-                                  context,
-                                  manager,
-                                  task,
-                                ),
+                                onPressed: () =>
+                                    _confirmDelete(context, manager, task),
                               ),
                             ],
                           ),
@@ -424,10 +440,7 @@ class _MiniTag extends StatelessWidget {
         color: Theme.of(context).colorScheme.surface,
         borderRadius: BorderRadius.circular(6),
       ),
-      child: Text(
-        text,
-        style: Theme.of(context).textTheme.labelSmall,
-      ),
+      child: Text(text, style: Theme.of(context).textTheme.labelSmall),
     );
   }
 }

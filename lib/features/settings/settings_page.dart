@@ -1,6 +1,10 @@
+import 'package:iwara_flow/data/services/app_update_service.dart';
+import 'package:iwara_flow/features/update/update_dialog.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:iwara_flow/features/auth/login_page.dart';
 import 'package:iwara_flow/core/constants/iwara_constants.dart';
 import 'package:iwara_flow/core/network/iwara_api_client.dart';
 import 'package:iwara_flow/core/storage/settings_store.dart';
@@ -8,6 +12,8 @@ import 'package:iwara_flow/core/utils/format_utils.dart';
 import 'package:iwara_flow/data/services/blocklist_service.dart';
 import 'package:iwara_flow/data/services/tag_dictionary_service.dart';
 import 'package:iwara_flow/features/search/widgets/blocklist_sheet.dart';
+import 'package:iwara_flow/features/shared/widgets/iwara_brand_mark.dart';
+import 'package:iwara_flow/features/shared/widgets/sakura_glass.dart';
 import 'package:iwara_flow/features/settings/browser_verify_page.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -40,10 +46,7 @@ class SettingsPage extends StatelessWidget {
             ),
             if (helperText != null) ...<Widget>[
               const SizedBox(height: 8),
-              Text(
-                helperText,
-                style: Theme.of(ctx).textTheme.bodySmall,
-              ),
+              Text(helperText, style: Theme.of(ctx).textTheme.bodySmall),
             ],
           ],
         ),
@@ -79,9 +82,7 @@ class SettingsPage extends StatelessWidget {
         SnackBar(content: Text('已同步社区标签词典：共收录 $count 个标签')),
       );
     } catch (e) {
-      messenger.showSnackBar(
-        SnackBar(content: Text('同步标签词典失败：$e')),
-      );
+      messenger.showSnackBar(SnackBar(content: Text('同步标签词典失败：$e')));
     }
   }
 
@@ -96,25 +97,41 @@ class SettingsPage extends StatelessWidget {
         await cacheDir.delete(recursive: true);
       }
     } catch (_) {}
-    messenger.showSnackBar(
-      const SnackBar(content: Text('已清理图片封面缓存')),
-    );
+    messenger.showSnackBar(const SnackBar(content: Text('已清理图片封面缓存')));
   }
 
   @override
   Widget build(BuildContext context) {
     final settings = context.watch<SettingsStore>();
+    final updater = context.watch<AppUpdateService?>();
     final dict = context.watch<TagDictionaryService>();
     final blocklist = context.watch<BlocklistService>();
     final apiClient = context.read<IwaraApiClient>();
     final theme = Theme.of(context);
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('设置'),
-      ),
-      body: ListView(
+    return SakuraPage(
+      header: [
+        (
+          height: kToolbarHeight,
+          child: AppBar(
+            primary: false,
+            backgroundColor: Colors.transparent,
+            leading: Navigator.of(context).canPop()
+                ? IconButton(
+                    icon: const Icon(Icons.arrow_back_rounded),
+                    onPressed: () => Navigator.of(context).pop(),
+                  )
+                : null,
+            title: const Text('设置与隐私'),
+          ),
+        ),
+      ],
+      body: (insets) => ListView(
+        padding: insets,
         children: <Widget>[
+          _SectionTitle('Iwara 账号'),
+          const AccountCard(),
+          const AccountActions(),
           _SectionTitle('网络与数据源'),
           ListTile(
             leading: const Icon(Icons.language_rounded),
@@ -257,8 +274,13 @@ class SettingsPage extends StatelessWidget {
             leading: const Icon(Icons.hd_outlined),
             title: const Text('默认播放画质'),
             trailing: DropdownButton<String>(
-              value: const <String>['Source', '720', '540', '360']
-                      .contains(settings.defaultQuality)
+              value:
+                  const <String>[
+                    'Source',
+                    '720',
+                    '540',
+                    '360',
+                  ].contains(settings.defaultQuality)
                   ? settings.defaultQuality
                   : 'Source',
               underline: const SizedBox.shrink(),
@@ -276,8 +298,13 @@ class SettingsPage extends StatelessWidget {
             leading: const Icon(Icons.speed_rounded),
             title: const Text('默认播放倍速'),
             trailing: DropdownButton<double>(
-              value: const <double>[1.0, 1.25, 1.5, 2.0]
-                      .contains(settings.defaultPlaybackSpeed)
+              value:
+                  const <double>[
+                    1.0,
+                    1.25,
+                    1.5,
+                    2.0,
+                  ].contains(settings.defaultPlaybackSpeed)
                   ? settings.defaultPlaybackSpeed
                   : 1.0,
               underline: const SizedBox.shrink(),
@@ -302,10 +329,8 @@ class SettingsPage extends StatelessWidget {
               underline: const SizedBox.shrink(),
               items: const <int>[1, 2, 3, 4]
                   .map(
-                    (n) => DropdownMenuItem<int>(
-                      value: n,
-                      child: Text('$n 个任务'),
-                    ),
+                    (n) =>
+                        DropdownMenuItem<int>(value: n, child: Text('$n 个任务')),
                   )
                   .toList(),
               onChanged: (v) {
@@ -343,13 +368,64 @@ class SettingsPage extends StatelessWidget {
             title: const Text('清理封面图片缓存'),
             onTap: () => _clearImageCache(context),
           ),
+          _SectionTitle('关于与软件更新'),
+          ListTile(
+            leading: Badge(
+              isLabelVisible: updater?.hasAvailableUpdate ?? false,
+              child: const Icon(Icons.system_update),
+            ),
+            title: const Text('检查更新'),
+            subtitle: Text(
+              '当前版本 v${updater?.currentVersion ?? IwaraConstants.appVersion}',
+            ),
+            onTap: updater == null || updater.isChecking
+                ? null
+                : () async {
+                    final result = await updater.checkForUpdate();
+                    if (!context.mounted) return;
+                    if (result.outcome == UpdateCheckOutcome.updateAvailable) {
+                      await showAppUpdateDialog(
+                        context,
+                        result.release!,
+                        service: updater,
+                      );
+                    } else {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            result.message ??
+                                (result.outcome == UpdateCheckOutcome.noRelease
+                                    ? '暂无已发布版本'
+                                    : '当前已是最新版本 (v${updater.currentVersion})'),
+                          ),
+                        ),
+                      );
+                    }
+                  },
+          ),
+          ListTile(
+            leading: const Icon(Icons.code),
+            title: const Text('GitHub 开源仓库'),
+            onTap: () => launchUrl(
+              Uri.parse(IwaraConstants.githubRepoUrl),
+              mode: LaunchMode.externalApplication,
+            ),
+          ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
-            child: Text(
-              'IwaraFlow · 轻量化开源第三方客户端',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
+            child: Row(
+              children: <Widget>[
+                const IwaraBrandMark.tile(size: 32),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'IwaraFlow · 轻量化开源第三方客户端',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -370,9 +446,9 @@ class _SectionTitle extends StatelessWidget {
       child: Text(
         text,
         style: Theme.of(context).textTheme.labelLarge?.copyWith(
-              color: Theme.of(context).colorScheme.primary,
-              fontWeight: FontWeight.w700,
-            ),
+          color: Theme.of(context).colorScheme.primary,
+          fontWeight: FontWeight.w700,
+        ),
       ),
     );
   }

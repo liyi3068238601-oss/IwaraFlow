@@ -9,7 +9,9 @@ import 'package:iwara_flow/core/network/iwara_api_client.dart';
 import 'package:iwara_flow/core/storage/app_database.dart';
 import 'package:iwara_flow/core/storage/settings_store.dart';
 import 'package:iwara_flow/data/models/block_rule.dart';
+import 'package:iwara_flow/data/models/comment.dart';
 import 'package:iwara_flow/data/models/download_task.dart';
+import 'package:iwara_flow/data/models/timeline_filter.dart';
 import 'package:iwara_flow/data/models/video.dart';
 import 'package:iwara_flow/data/services/blocklist_service.dart';
 import 'package:iwara_flow/data/services/download_manager.dart';
@@ -64,6 +66,7 @@ class _FakeIwaraApiClient extends IwaraApiClient {
 
   @override
   Future<PageResult<VideoItem>> fetchVideos({
+    bool subscribed = false,
     int page = 0,
     int limit = 24,
     VideoSort sort = VideoSort.trending,
@@ -125,6 +128,7 @@ class _FakeIwaraApiClient extends IwaraApiClient {
     SearchSort sort = SearchSort.relevance,
     List<String> tags = const <String>[],
     ContentRating rating = ContentRating.all,
+    TimelineFilter? timeline,
     IwaraSite? site,
     CancelToken? cancelToken,
   }) async {
@@ -166,6 +170,23 @@ class _FakeIwaraApiClient extends IwaraApiClient {
       limit: 20,
       count: 0,
       results: <TagItem>[],
+    );
+  }
+
+  @override
+  Future<PageResult<CommentItem>> fetchVideoComments(
+    String videoId, {
+    String? parentId,
+    int page = 0,
+    int limit = 20,
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    return const PageResult<CommentItem>(
+      page: 0,
+      limit: 20,
+      count: 0,
+      results: <CommentItem>[],
     );
   }
 }
@@ -230,7 +251,7 @@ void main() {
     expect(find.text('发现'), findsOneWidget);
     expect(find.text('搜索'), findsOneWidget);
     expect(find.text('下载'), findsOneWidget);
-    expect(find.text('设置'), findsOneWidget);
+    expect(find.text('榜单'), findsOneWidget);
 
     // 发现页渲染可见视频且隐藏命中屏蔽词的视频
     expect(find.text('Miku Smooth Dance'), findsOneWidget);

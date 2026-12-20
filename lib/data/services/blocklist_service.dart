@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:iwara_flow/core/storage/app_database.dart';
 import 'package:iwara_flow/data/models/block_rule.dart';
 import 'package:iwara_flow/data/models/video.dart';
+import 'package:iwara_flow/data/models/image_post.dart';
 
 /// 本地内容屏蔽规则服务（关键词 / 标签 / 作者）。
 class BlocklistService extends ChangeNotifier {
@@ -55,20 +56,35 @@ class BlocklistService extends ChangeNotifier {
   }
 
   bool isBlocked(VideoItem video) {
+    return _matches(video.title, video.body, video.tags, video.user);
+  }
+
+  ({List<ImagePostItem> visible, int hiddenCount}) filterImages(
+    List<ImagePostItem> images,
+  ) {
+    final visible = images
+        .where((item) => !_matches(item.title, item.body, item.tags, item.user))
+        .toList();
+    return (visible: visible, hiddenCount: images.length - visible.length);
+  }
+
+  bool _matches(
+    String? title,
+    String? body,
+    List<TagItem> tags,
+    IwaraUser? user,
+  ) {
     if (_rules.isEmpty) return false;
 
-    final titleLower = (video.title ?? '').toLowerCase();
-    final bodyLower = (video.body ?? '').toLowerCase();
-    final tagIdsLower =
-        video.tags.map((t) => t.id.trim().toLowerCase()).toSet();
+    final titleLower = (title ?? '').toLowerCase();
+    final bodyLower = (body ?? '').toLowerCase();
+    final tagIdsLower = tags.map((t) => t.id.trim().toLowerCase()).toSet();
 
     final authorCandidates = <String>{
-      if ((video.user?.id ?? '').trim().isNotEmpty)
-        video.user!.id.trim().toLowerCase(),
-      if ((video.user?.username ?? '').trim().isNotEmpty)
-        video.user!.username.trim().toLowerCase(),
-      if ((video.user?.name ?? '').trim().isNotEmpty)
-        video.user!.name.trim().toLowerCase(),
+      if ((user?.id ?? '').trim().isNotEmpty) user!.id.trim().toLowerCase(),
+      if ((user?.username ?? '').trim().isNotEmpty)
+        user!.username.trim().toLowerCase(),
+      if ((user?.name ?? '').trim().isNotEmpty) user!.name.trim().toLowerCase(),
     };
 
     for (final rule in _rules) {

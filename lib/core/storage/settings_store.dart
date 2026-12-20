@@ -17,8 +17,10 @@ class SettingsStore extends ChangeNotifier {
   static const String _kProxyAddress = 'settings_proxy_address';
   static const String _kDefaultRating = 'settings_default_rating';
   static const String _kDefaultQuality = 'settings_default_quality';
-  static const String _kDefaultPlaybackSpeed = 'settings_default_playback_speed';
-  static const String _kMaxConcurrentDownloads = 'settings_max_concurrent_downloads';
+  static const String _kDefaultPlaybackSpeed =
+      'settings_default_playback_speed';
+  static const String _kMaxConcurrentDownloads =
+      'settings_max_concurrent_downloads';
   static const String _kThemeMode = 'settings_theme_mode';
   static const String _kXVersionSalt = 'settings_x_version_salt';
   static const String _kUserAgent = 'settings_user_agent';
@@ -33,13 +35,20 @@ class SettingsStore extends ChangeNotifier {
   String _defaultQuality = 'Source';
   double _defaultPlaybackSpeed = 1.0;
   int _maxConcurrentDownloads = 2;
-  ThemeMode _themeMode = ThemeMode.dark;
+  ThemeMode _themeMode = ThemeMode.light;
   String _xVersionSalt = IwaraConstants.defaultXVersionSalt;
   String _userAgent = IwaraConstants.defaultUserAgent;
   DateTime? _tagDictSyncedAt;
 
   IwaraSite get site => _site;
   String get customApiBaseUrl => _customApiBaseUrl;
+  String get ignoredUpdateVersion =>
+      _prefs.getString('settings_ignored_update_version') ?? '';
+  Future<void> setIgnoredUpdateVersion(String tag) async {
+    await _prefs.setString('settings_ignored_update_version', tag);
+    notifyListeners();
+  }
+
   String get proxyAddress => _proxyAddress;
   ContentRating get defaultRating => _defaultRating;
   String get defaultQuality => _defaultQuality;
@@ -49,6 +58,45 @@ class SettingsStore extends ChangeNotifier {
   String get xVersionSalt => _xVersionSalt;
   String get userAgent => _userAgent;
   DateTime? get tagDictSyncedAt => _tagDictSyncedAt;
+
+  String get authRefreshToken => _prefs.getString('auth_refresh_token') ?? '';
+  String get authAccessToken => _prefs.getString('auth_access_token') ?? '';
+  String get authUserJson => _prefs.getString('auth_user_json') ?? '';
+  String get authProfileJson => _prefs.getString('auth_profile_json') ?? '';
+  String get _seenKey => 'following_seen_${site.name}';
+  int get lastSeenFollowingAt => _prefs.getInt(_seenKey) ?? 0;
+  Future<void> setAuthRefreshToken(String value) async {
+    await _prefs.setString('auth_refresh_token', value);
+  }
+
+  Future<void> setAuthAccessToken(String value) async {
+    await _prefs.setString('auth_access_token', value);
+  }
+
+  Future<void> setAuthUserJson(String value) async {
+    await _prefs.setString('auth_user_json', value);
+  }
+
+  Future<void> setAuthProfileJson(String value) async {
+    await _prefs.setString('auth_profile_json', value);
+  }
+
+  Future<void> setLastSeenFollowingAt(int value) async {
+    await _prefs.setInt(_seenKey, value);
+  }
+
+  Future<void> clearAuthData() async {
+    await Future.wait([
+      for (final key in [
+        'auth_refresh_token',
+        'auth_access_token',
+        'auth_user_json',
+        'auth_profile_json',
+        for (final site in IwaraSite.values) 'following_seen_${site.name}',
+      ])
+        _prefs.remove(key),
+    ]);
+  }
 
   String get effectiveApiBaseUrl {
     final custom = _customApiBaseUrl.trim();
@@ -83,13 +131,13 @@ class SettingsStore extends ChangeNotifier {
 
     _defaultQuality = _prefs.getString(_kDefaultQuality) ?? 'Source';
     _defaultPlaybackSpeed = _prefs.getDouble(_kDefaultPlaybackSpeed) ?? 1.0;
-    _maxConcurrentDownloads =
-        (_prefs.getInt(_kMaxConcurrentDownloads) ?? 2).clamp(1, 4);
+    _maxConcurrentDownloads = (_prefs.getInt(_kMaxConcurrentDownloads) ?? 2)
+        .clamp(1, 4);
 
     final themeRaw = _prefs.getString(_kThemeMode);
     _themeMode = ThemeMode.values.firstWhere(
       (t) => t.name == themeRaw,
-      orElse: () => ThemeMode.dark,
+      orElse: () => ThemeMode.light,
     );
 
     final salt = _prefs.getString(_kXVersionSalt);

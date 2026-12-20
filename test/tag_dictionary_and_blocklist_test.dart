@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iwara_flow/core/storage/app_database.dart';
 import 'package:iwara_flow/data/models/block_rule.dart';
@@ -31,7 +33,7 @@ void main() {
       final dict = TagDictionaryService();
       await dict.init();
 
-      expect(dict.count, greaterThanOrEqualTo(100));
+      expect(dict.count, greaterThanOrEqualTo(3000));
       expect(dict.translate('genshin_impact'), '原神');
       expect(dict.translate('dance'), '舞蹈');
       expect(dict.translate('nonexistent_tag_xyz'), 'nonexistent_tag_xyz');
@@ -44,9 +46,54 @@ void main() {
       expect(danceResults, isNotEmpty);
       expect(danceResults.first.id, 'dance');
 
+      expect(dict.translate('hu_tao'), '胡桃');
+      expect(dict.searchLocal('hatsune miku').first.id, 'hatsune_miku');
+      expect(dict.searchLocal('流螢').first.id, 'firefly');
+      expect(dict.lookup('firefly')!.subGroup, 'game');
+      expect(dict.lookup('firefly')!.group, 'character');
+      expect(dict.lookup('firefly')!.rank, 3);
       final mikuResults = dict.searchLocal('miku');
-      expect(mikuResults.any((e) => e.id == 'hatsune_miku'), isTrue);
+      expect(mikuResults.first.id, 'hatsune_miku');
+      final hot = dict.hotTags();
+      expect(hot, hasLength(10));
+      expect(hot.first.id, 'genshin_impact');
+      final discover = dict.discoverTags();
+      expect(discover, hasLength(10));
+      expect(discover, dict.discoverTags());
+      expect(discover, isNot(dict.discoverTags(seed: 1)));
+      for (final tag in [...hot, ...discover]) {
+        expect(tag.hidden, isFalse);
+        expect(tag.alias, isNull);
+        expect(tag.rank, greaterThanOrEqualTo(2));
+      }
+      final count = dict.count;
+      dict.registerObservedTags(const [
+        TagItem(id: 'new_video_tag', type: 'general', sensitive: true),
+        TagItem(id: 'NEW_VIDEO_TAG', type: 'general'),
+        TagItem(id: 'GENSHIN_IMPACT', type: 'general'),
+      ]);
+      expect(dict.count, count + 1);
+      expect(dict.translate('genshin_impact'), '原神');
+      expect(dict.lookup('new_video_tag')!.sensitive, isTrue);
     });
+
+    test(
+      'upgrades a smaller cached dictionary and drops stale slugs',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('tags_upgrade');
+        addTearDown(() => dir.delete(recursive: true));
+        await File(
+          '${dir.path}/tags_dict_cache.json',
+        ).writeAsString('{"tags":{"hutao":{}}}');
+        final dict = TagDictionaryService(
+          cacheDirectoryProvider: () async => dir,
+        );
+        await dict.init();
+        expect(dict.count, greaterThanOrEqualTo(3000));
+        expect(dict.lookup('hutao'), isNull);
+        expect(dict.translate('hu_tao'), '胡桃');
+      },
+    );
   });
 
   group('BlocklistService', () {
@@ -91,10 +138,10 @@ void main() {
 
       final afterRemove = service.filterVideos(videos);
       expect(afterRemove.hiddenCount, 2);
-      expect(
-        afterRemove.visible.map((v) => v.id).toList(),
-        <String>['ok', 'bad_tag'],
-      );
+      expect(afterRemove.visible.map((v) => v.id).toList(), <String>[
+        'ok',
+        'bad_tag',
+      ]);
     });
   });
 }

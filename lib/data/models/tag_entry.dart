@@ -4,6 +4,12 @@ class TagEntry {
     this.type = 'general',
     this.sensitive = false,
     this.zhCn = '',
+    this.zhTw = '',
+    this.group = '',
+    this.subGroup = '',
+    this.rank = 1,
+    this.alias,
+    this.hidden = false,
     this.ja = '',
     this.en = '',
   });
@@ -12,6 +18,12 @@ class TagEntry {
   final String type;
   final bool sensitive;
   final String zhCn;
+  final String zhTw;
+  final String group;
+  final String subGroup;
+  final int rank;
+  final String? alias;
+  final bool hidden;
   final String ja;
   final String en;
 
@@ -25,30 +37,45 @@ class TagEntry {
     return id;
   }
 
-  /// 计算模糊匹配得分（越高越靠前，0 表示不匹配）。
-  int matchScore(String query) {
-    final q = query.trim().toLowerCase();
+  bool get isAlias => alias != null;
+  bool get isBrowsable => !hidden && !isAlias && rank >= 2;
+
+  static final _spaces = RegExp(r'\s+');
+  static final _delimiters = RegExp(r'[/()（）]');
+  static final _index = Expando<List<String>>();
+
+  static String normalize(String input) =>
+      input.trim().toLowerCase().replaceAll(_spaces, '_');
+
+  // 仅在首次检索时拆分译名，保留完整名称用于精确匹配。
+  List<String> _buildIndex() {
+    final terms = <String>{};
+    for (final name in [id, zhCn, zhTw, ja, en]) {
+      final field = normalize(name);
+      if (field.isEmpty) continue;
+      terms.add(field);
+      for (final token in name.split(_delimiters)) {
+        final term = normalize(token);
+        if (term.isNotEmpty) terms.add(term);
+      }
+    }
+    return terms.toList(growable: false);
+  }
+
+  int matchScore(String query) => scoreNormalized(normalize(query));
+
+  int scoreNormalized(String q) {
     if (q.isEmpty) return 0;
-
-    final fields = <String>[
-      id.toLowerCase(),
-      zhCn.toLowerCase(),
-      ja.toLowerCase(),
-      en.toLowerCase(),
-    ];
-
+    if (id.toLowerCase() == q) return 110;
     var best = 0;
-    for (var i = 0; i < fields.length; i++) {
-      final f = fields[i];
-      if (f.isEmpty) continue;
-      if (f == q) {
-        best = best < 100 ? 100 : best;
-      } else if (f.startsWith(q)) {
-        final score = i == 1 ? 85 : 80;
-        if (score > best) best = score;
-      } else if (f.contains(q)) {
-        final score = i == 1 ? 60 : 50;
-        if (score > best) best = score;
+    for (final field in _index[this] ??= _buildIndex()) {
+      if (field == q) return 100;
+      if (field.startsWith(q)) {
+        best = 85;
+      } else if (best < 80 && field.contains('_$q')) {
+        best = field.endsWith('_$q') ? 85 : 80;
+      } else if (best < 60 && field.contains(q)) {
+        best = 60;
       }
     }
     return best;

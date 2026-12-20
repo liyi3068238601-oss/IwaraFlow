@@ -8,6 +8,10 @@ import 'package:iwara_flow/core/constants/iwara_constants.dart';
 import 'package:iwara_flow/core/network/exceptions.dart';
 import 'package:iwara_flow/core/network/x_version_signer.dart';
 import 'package:iwara_flow/core/storage/settings_store.dart';
+import 'package:iwara_flow/data/models/comment.dart';
+import 'package:iwara_flow/data/models/image_post.dart';
+import 'package:iwara_flow/data/models/timeline_filter.dart';
+import 'package:iwara_flow/data/models/user_profile.dart';
 import 'package:iwara_flow/data/models/video.dart';
 import 'package:iwara_flow/data/models/video_source.dart';
 import 'package:native_dio_adapter/native_dio_adapter.dart';
@@ -20,20 +24,21 @@ class IwaraApiClient {
     required SettingsStore settings,
     Dio? dio,
     CookieJar? cookieJar,
-  })  : _settings = settings,
-        _ownsDio = dio == null,
-        _cookieJar = cookieJar ?? CookieJar(),
-        _dio = dio ??
-            Dio(
-              BaseOptions(
-                connectTimeout: const Duration(seconds: 15),
-                receiveTimeout: const Duration(seconds: 25),
-                sendTimeout: const Duration(seconds: 15),
-                headers: const <String, dynamic>{
-                  'Accept': 'application/json, text/plain, */*',
-                },
-              ),
-            ) {
+  }) : _settings = settings,
+       _ownsDio = dio == null,
+       _cookieJar = cookieJar ?? CookieJar(),
+       _dio =
+           dio ??
+           Dio(
+             BaseOptions(
+               connectTimeout: const Duration(seconds: 15),
+               receiveTimeout: const Duration(seconds: 25),
+               sendTimeout: const Duration(seconds: 15),
+               headers: const <String, dynamic>{
+                 'Accept': 'application/json, text/plain, */*',
+               },
+             ),
+           ) {
     if (_ownsDio) {
       _dio.interceptors.add(CookieManager(_cookieJar));
       _configureHttpAdapter();
@@ -117,36 +122,122 @@ class IwaraApiClient {
     return Uri.parse('${_settings.effectiveApiBaseUrl}$normalizedPath');
   }
 
+  String? Function()? _accessTokenProvider;
+  Future<String?> Function()? _tokenRefresher;
+  void configureAuth({
+    String? Function()? accessTokenProvider,
+    Future<String?> Function()? tokenRefresher,
+  }) {
+    _accessTokenProvider = accessTokenProvider;
+    _tokenRefresher = tokenRefresher;
+  }
+
   Future<Response<dynamic>> _get(
     Uri uri, {
     Map<String, dynamic>? queryParameters,
     Map<String, String>? extraHeaders,
     IwaraSite? site,
     CancelToken? cancelToken,
+    bool attachAuth = true,
+  }) => _request(
+    'GET',
+    uri,
+    queryParameters: queryParameters,
+    extraHeaders: extraHeaders,
+    site: site,
+    cancelToken: cancelToken,
+    attachAuth: attachAuth,
+  );
+
+  Future<Response<dynamic>> _post(
+    Uri uri, {
+    Object? data,
+    Map<String, String>? extraHeaders,
+    IwaraSite? site,
+    CancelToken? cancelToken,
+    bool attachAuth = true,
+    bool allowAuthRefresh = true,
+  }) => _request(
+    'POST',
+    uri,
+    data: data,
+    extraHeaders: extraHeaders,
+    site: site,
+    cancelToken: cancelToken,
+    attachAuth: attachAuth,
+    allowAuthRefresh: allowAuthRefresh,
+  );
+
+  Future<Response<dynamic>> _put(
+    Uri uri, {
+    Object? data,
+    Map<String, String>? extraHeaders,
+    IwaraSite? site,
+    CancelToken? cancelToken,
+    bool attachAuth = true,
+    bool allowAuthRefresh = true,
+  }) => _request(
+    'PUT',
+    uri,
+    data: data,
+    extraHeaders: extraHeaders,
+    site: site,
+    cancelToken: cancelToken,
+    attachAuth: attachAuth,
+    allowAuthRefresh: allowAuthRefresh,
+  );
+
+  Future<Response<dynamic>> _delete(
+    Uri uri, {
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) => _request('DELETE', uri, site: site, cancelToken: cancelToken);
+
+  Future<Response<dynamic>> _request(
+    String method,
+    Uri uri, {
+    Object? data,
+    Map<String, dynamic>? queryParameters,
+    Map<String, String>? extraHeaders,
+    IwaraSite? site,
+    CancelToken? cancelToken,
+    bool attachAuth = true,
+    bool allowAuthRefresh = true,
   }) async {
+    final apiHost = Uri.parse(_settings.effectiveApiBaseUrl).host;
+    final headers = <String, String>{..._siteHeaders(site), ...?extraHeaders};
+    final canAuthenticate =
+        attachAuth &&
+        uri.host == apiHost &&
+        !headers.keys.any((key) => key.toLowerCase() == 'authorization');
+    final access = canAuthenticate ? _accessTokenProvider?.call() : null;
+    if (access != null && access.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $access';
+    }
     final sanitizedQuery = queryParameters == null
         ? null
         : (Map<String, dynamic>.from(queryParameters)
-          ..removeWhere((_, value) => value == null || value == ''));
+            ..removeWhere((_, value) => value == null || value == ''));
 
     try {
-      final response = await _dio.getUri<dynamic>(
+      final response = await _dio.requestUri<dynamic>(
         uri.replace(
           queryParameters: sanitizedQuery == null || sanitizedQuery.isEmpty
               ? uri.queryParameters.isEmpty
-                  ? null
-                  : uri.queryParameters
+                    ? null
+                    : uri.queryParameters
               : <String, String>{
                   ...uri.queryParameters,
                   for (final entry in sanitizedQuery.entries)
                     entry.key: entry.value.toString(),
                 },
         ),
+        data: data,
         options: Options(
-          headers: <String, String>{
-            ..._siteHeaders(site),
-            ...?extraHeaders,
-          },
+          method: method,
+          headers: headers,
+          followRedirects:
+              !headers.containsKey('Authorization') && data == null,
         ),
         cancelToken: cancelToken,
       );
@@ -155,6 +246,13 @@ class IwaraApiClient {
         throw CloudflareChallengeException(uri);
       }
 
+      if ((response.statusCode ?? 0) >= 400) {
+        throw DioException.badResponse(
+          statusCode: response.statusCode!,
+          requestOptions: response.requestOptions,
+          response: response,
+        );
+      }
       await _refreshCachedCookiesQuietly(uri);
       return response;
     } on DioException catch (e) {
@@ -164,6 +262,30 @@ class IwaraApiClient {
       final res = e.response;
       if (res != null && _isCloudflareChallenge(res)) {
         throw CloudflareChallengeException(uri);
+      }
+      if (res?.statusCode == 401 &&
+          canAuthenticate &&
+          allowAuthRefresh &&
+          _tokenRefresher != null &&
+          uri.host == Uri.parse(_settings.effectiveApiBaseUrl).host) {
+        final current = _accessTokenProvider?.call();
+        final next = current != null && current != access
+            ? current
+            : await _tokenRefresher!();
+        if (next != null &&
+            next.isNotEmpty &&
+            uri.host == Uri.parse(_settings.effectiveApiBaseUrl).host) {
+          return _request(
+            method,
+            uri,
+            data: data,
+            queryParameters: queryParameters,
+            extraHeaders: {...?extraHeaders, 'Authorization': 'Bearer $next'},
+            site: site,
+            cancelToken: cancelToken,
+            allowAuthRefresh: false,
+          );
+        }
       }
       throw IwaraApiException(
         _extractErrorMessage(e),
@@ -192,6 +314,22 @@ class IwaraApiClient {
 
   String _localizeApiError(String code, int? statusCode) {
     switch (code.trim()) {
+      case 'errors.invalidLogin':
+        return '邮箱/用户名或密码错误';
+      case 'errors.invalidCaptcha':
+        return '需要人机验证，请尝试使用网页登录';
+      case 'errors.invalidToken':
+        return '登录态已过期，请重新登录';
+      case 'errors.rulesNotAccepted':
+        return '请先同意社区评论规范后再发送';
+      case 'errors.commentTooShort':
+      case 'errors.bodyTooShort':
+        return '评论内容过短';
+      case 'errors.commentTooLong':
+      case 'errors.bodyTooLong':
+        return '评论内容超出长度限制';
+      case 'errors.invalidName':
+        return '昵称格式不符合要求';
       case 'errors.serverError':
         return '服务器内部错误 (${statusCode ?? 500})';
       case 'errors.notFound':
@@ -234,6 +372,455 @@ class IwaraApiClient {
     }
   }
 
+  String _token(dynamic data, String field) {
+    final token = data is Map ? data[field] : null;
+    if (token is! String || token.trim().isEmpty) {
+      throw IwaraApiException('登录响应缺少令牌');
+    }
+    return token.trim();
+  }
+
+  Future<String> loginWithCredentials({
+    required String email,
+    required String password,
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    final response = await _post(
+      _apiUri('/user/login'),
+      data: {'email': email, 'password': password},
+      attachAuth: false,
+      allowAuthRefresh: false,
+      site: site,
+      cancelToken: cancelToken,
+    );
+    return _token(response.data, 'token');
+  }
+
+  Future<String> refreshAccessToken(
+    String refreshToken, {
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    final response = await _post(
+      _apiUri('/user/token'),
+      extraHeaders: {'Authorization': 'Bearer $refreshToken'},
+      attachAuth: false,
+      allowAuthRefresh: false,
+      site: site,
+      cancelToken: cancelToken,
+    );
+    return _token(response.data, 'accessToken');
+  }
+
+  IwaraUser _parseUser(Map<String, dynamic> data) {
+    final user = data['user'];
+    return IwaraUser.fromJson(user is Map<String, dynamic> ? user : data);
+  }
+
+  Future<IwaraUser> fetchCurrentUser({
+    String? accessTokenOverride,
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    final response = await _get(
+      _apiUri('/user'),
+      extraHeaders: accessTokenOverride == null
+          ? null
+          : {'Authorization': 'Bearer $accessTokenOverride'},
+      site: site,
+      cancelToken: cancelToken,
+    );
+    final data = response.data;
+    if (data is Map<String, dynamic>) {
+      final user = _parseUser(data);
+      if (user.id.isNotEmpty) return user;
+    }
+    throw IwaraApiException('账号信息响应格式无效');
+  }
+
+  Future<void> followUser(
+    String userId, {
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    await _post(
+      _apiUri('/user/$userId/followers'),
+      site: site,
+      cancelToken: cancelToken,
+    );
+  }
+
+  Future<void> unfollowUser(
+    String userId, {
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    await _delete(
+      _apiUri('/user/$userId/followers'),
+      site: site,
+      cancelToken: cancelToken,
+    );
+  }
+
+  Future<PageResult<IwaraUser>> fetchFollowing(
+    String userId, {
+    int page = 0,
+    int limit = 36,
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    final response = await _get(
+      _apiUri('/user/$userId/following'),
+      queryParameters: {'page': page, 'limit': limit},
+      site: site,
+      cancelToken: cancelToken,
+    );
+    return _parsePage(response.data, page, limit, _parseUser);
+  }
+
+  /// 获取指定用户名的完整个人主页资料。
+  Future<UserProfile> fetchUserProfile(
+    String username, {
+    String? accessTokenOverride,
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    final normalized = username.trim();
+    if (normalized.isEmpty) {
+      throw IwaraApiException('用户名为空，无法读取主页资料');
+    }
+    final response = await _get(
+      _apiUri('/profile/${Uri.encodeComponent(normalized)}'),
+      extraHeaders: accessTokenOverride == null
+          ? null
+          : {'Authorization': 'Bearer $accessTokenOverride'},
+      site: site,
+      cancelToken: cancelToken,
+    );
+    final data = response.data;
+    if (data is! Map<String, dynamic>) {
+      throw IwaraApiException('用户主页响应格式无效');
+    }
+    return UserProfile.fromJson(data);
+  }
+
+  /// 更新当前账号的昵称或个人简介。
+  Future<IwaraUser?> updateUserProfile({
+    required String userId,
+    String? name,
+    String? body,
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    final payload = <String, dynamic>{
+      if (name != null) 'name': name.trim(),
+      if (body != null) 'body': body.trim(),
+    };
+    if (payload.isEmpty) return null;
+    final response = await _put(
+      _apiUri('/user/${Uri.encodeComponent(userId.trim())}'),
+      data: payload,
+      site: site,
+      cancelToken: cancelToken,
+    );
+    final data = response.data;
+    if (data is Map<String, dynamic>) {
+      final parsed = _parseUser(data);
+      if (parsed.id.isNotEmpty) return parsed;
+    }
+    return null;
+  }
+
+  /// 关键词搜索图库（`type` 必须为复数 `images`，排序必须使用 `SearchSort`）。
+  Future<PageResult<ImagePostItem>> searchImages({
+    required String query,
+    int page = 0,
+    int limit = 24,
+    SearchSort sort = SearchSort.relevance,
+    List<String> tags = const <String>[],
+    ContentRating rating = ContentRating.all,
+    TimelineFilter? timeline,
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    final effectiveQuery = buildSearchQuery(
+      query,
+      tags: tags,
+      rating: rating,
+      timeline: timeline,
+    );
+    final response = await _get(
+      _apiUri('/search'),
+      queryParameters: <String, dynamic>{
+        'type': 'images',
+        'query': effectiveQuery,
+        'page': page,
+        'limit': limit,
+        'sort': sort.apiValue,
+      },
+      site: site,
+      cancelToken: cancelToken,
+    );
+    return _parsePage(response.data, page, limit, ImagePostItem.fromJson);
+  }
+
+  /// 获取相关推荐图片。
+  Future<PageResult<ImagePostItem>> fetchRelatedImages(
+    String imageId, {
+    int page = 0,
+    int limit = 12,
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    final response = await _get(
+      _apiUri('/image/$imageId/related'),
+      queryParameters: <String, dynamic>{'page': page, 'limit': limit},
+      site: site,
+      cancelToken: cancelToken,
+    );
+    return _parsePage(response.data, page, limit, ImagePostItem.fromJson);
+  }
+
+  /// 获取图集评论列表。
+  Future<PageResult<CommentItem>> fetchImageComments(
+    String imageId, {
+    String? parentId,
+    int page = 0,
+    int limit = 20,
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    final normalizedParent = parentId?.trim();
+    final response = await _get(
+      _apiUri('/image/$imageId/comments'),
+      queryParameters: <String, dynamic>{
+        'page': page,
+        'limit': limit,
+        if (normalizedParent != null && normalizedParent.isNotEmpty)
+          'parent': normalizedParent,
+      },
+      site: site,
+      cancelToken: cancelToken,
+    );
+    return _parseCommentPage(response.data, fallbackPage: page, fallbackLimit: limit);
+  }
+
+  /// 发表视频评论或回复。
+  Future<CommentItem> postVideoComment(
+    String videoId, {
+    required String body,
+    String? parentId,
+    bool rulesAgreement = true,
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    final trimmedParent = parentId?.trim();
+    final response = await _post(
+      _apiUri('/video/$videoId/comments'),
+      data: <String, dynamic>{
+        'body': body.trim(),
+        'rulesAgreement': rulesAgreement,
+        if (trimmedParent != null && trimmedParent.isNotEmpty)
+          'parent': trimmedParent,
+      },
+      site: site,
+      cancelToken: cancelToken,
+    );
+    return _parseSingleComment(response.data);
+  }
+
+  /// 发表图片评论或回复。
+  Future<CommentItem> postImageComment(
+    String imageId, {
+    required String body,
+    String? parentId,
+    bool rulesAgreement = true,
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    final trimmedParent = parentId?.trim();
+    final response = await _post(
+      _apiUri('/image/$imageId/comments'),
+      data: <String, dynamic>{
+        'body': body.trim(),
+        'rulesAgreement': rulesAgreement,
+        if (trimmedParent != null && trimmedParent.isNotEmpty)
+          'parent': trimmedParent,
+      },
+      site: site,
+      cancelToken: cancelToken,
+    );
+    return _parseSingleComment(response.data);
+  }
+
+  /// 编辑自己发表的评论。
+  Future<CommentItem> editComment(
+    String commentId, {
+    required String body,
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    final response = await _put(
+      _apiUri('/comment/${Uri.encodeComponent(commentId.trim())}'),
+      data: <String, dynamic>{'body': body.trim()},
+      site: site,
+      cancelToken: cancelToken,
+    );
+    return _parseSingleComment(response.data);
+  }
+
+  /// 取消点赞视频。
+  Future<void> unlikeVideo(
+    String videoId, {
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    await _delete(
+      _apiUri('/video/${Uri.encodeComponent(videoId.trim())}/like'),
+      site: site,
+      cancelToken: cancelToken,
+    );
+  }
+
+  /// 点赞视频。
+  Future<void> likeVideo(
+    String videoId, {
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    await _post(
+      _apiUri('/video/${Uri.encodeComponent(videoId.trim())}/like'),
+      site: site,
+      cancelToken: cancelToken,
+    );
+  }
+
+  /// 删除自己发表的评论。
+  Future<void> deleteComment(
+    String commentId, {
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    await _delete(
+      _apiUri('/comment/${Uri.encodeComponent(commentId.trim())}'),
+      site: site,
+      cancelToken: cancelToken,
+    );
+  }
+
+  CommentItem _parseSingleComment(dynamic data) {
+    if (data is Map<String, dynamic>) {
+      final nested = data['comment'];
+      return CommentItem.fromJson(
+        nested is Map<String, dynamic> ? nested : data,
+      );
+    }
+    return const CommentItem(id: '');
+  }
+
+  PageResult<CommentItem> _parseCommentPage(
+    dynamic data, {
+    required int fallbackPage,
+    required int fallbackLimit,
+  }) {
+    if (data is! Map<String, dynamic>) {
+      throw IwaraApiException('评论列表响应格式无效');
+    }
+    final rawResults = data['results'];
+    final items = rawResults is List
+        ? rawResults
+              .whereType<Map<String, dynamic>>()
+              .map(CommentItem.fromJson)
+              .where((c) => c.id.isNotEmpty)
+              .toList()
+        : const <CommentItem>[];
+
+    return PageResult<CommentItem>(
+      page: (data['page'] as num?)?.toInt() ?? fallbackPage,
+      limit: (data['limit'] as num?)?.toInt() ?? fallbackLimit,
+      count: (data['count'] as num?)?.toInt() ?? items.length,
+      results: items,
+    );
+  }
+
+  Future<ImagePostItem> fetchImageDetail(
+    String imageId, {
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    final response = await _get(
+      _apiUri('/image/$imageId'),
+      site: site,
+      cancelToken: cancelToken,
+    );
+    final data = response.data;
+    if (data is! Map<String, dynamic>) throw IwaraApiException('图片详情响应格式无效');
+    return ImagePostItem.fromJson(data);
+  }
+
+  PageResult<T> _parsePage<T>(
+    dynamic data,
+    int page,
+    int limit,
+    T Function(Map<String, dynamic>) parse,
+  ) {
+    if (data is! Map<String, dynamic>) throw IwaraApiException('列表响应格式无效');
+    final raw = data['results'];
+    final items = raw is List
+        ? raw
+              .whereType<Map<String, dynamic>>()
+              .map(parse)
+              .where(
+                (item) => switch (item) {
+                  IwaraUser u => u.id.isNotEmpty,
+                  ImagePostItem i => i.id.isNotEmpty,
+                  _ => true,
+                },
+              )
+              .toList()
+        : <T>[];
+    return PageResult<T>(
+      page: int.tryParse('${data['page']}') ?? page,
+      limit: int.tryParse('${data['limit']}') ?? limit,
+      count: int.tryParse('${data['count']}') ?? items.length,
+      results: items,
+    );
+  }
+
+  /// 获取图片列表。
+  Future<PageResult<ImagePostItem>> fetchImages({
+    int page = 0,
+    int limit = 24,
+    VideoSort sort = VideoSort.trending,
+    ContentRating rating = ContentRating.all,
+    List<String> tags = const <String>[],
+    String? date,
+    String? userId,
+    bool subscribed = false,
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    final query = <String, dynamic>{
+      'page': page,
+      'limit': limit,
+      'sort': sort.apiValue,
+      if (subscribed) 'subscribed': 'true',
+      if (rating.apiValue != null) 'rating': rating.apiValue,
+      if (tags.isNotEmpty) 'tags': tags.join(','),
+      if (date != null && date.isNotEmpty) 'date': date,
+      if (userId != null && userId.isNotEmpty) 'user': userId,
+    };
+
+    final response = await _get(
+      _apiUri('/images'),
+      queryParameters: query,
+      site: site,
+      cancelToken: cancelToken,
+    );
+    return _parsePage(response.data, page, limit, ImagePostItem.fromJson);
+  }
+
   /// 获取视频发现/列表页。
   Future<PageResult<VideoItem>> fetchVideos({
     int page = 0,
@@ -244,6 +831,7 @@ class IwaraApiClient {
     String? date,
     String? userId,
     String? excludeVideoId,
+    bool subscribed = false,
     IwaraSite? site,
     CancelToken? cancelToken,
   }) async {
@@ -251,6 +839,7 @@ class IwaraApiClient {
       'page': page,
       'limit': limit,
       'sort': sort.apiValue,
+      if (subscribed) 'subscribed': 'true',
       if (rating.apiValue != null) 'rating': rating.apiValue,
       if (tags.isNotEmpty) 'tags': tags.join(','),
       if (date != null && date.isNotEmpty) 'date': date,
@@ -265,7 +854,11 @@ class IwaraApiClient {
       site: site,
       cancelToken: cancelToken,
     );
-    return _parseVideoPage(response.data, fallbackPage: page, fallbackLimit: limit);
+    return _parseVideoPage(
+      response.data,
+      fallbackPage: page,
+      fallbackLimit: limit,
+    );
   }
 
   /// 获取单个视频详情（含 `fileUrl`）。
@@ -300,7 +893,40 @@ class IwaraApiClient {
       site: site,
       cancelToken: cancelToken,
     );
-    return _parseVideoPage(response.data, fallbackPage: page, fallbackLimit: limit);
+    return _parseVideoPage(
+      response.data,
+      fallbackPage: page,
+      fallbackLimit: limit,
+    );
+  }
+
+  /// 获取视频评论列表（传 `parentId` 时拉取指定父评论下的回复）。
+  Future<PageResult<CommentItem>> fetchVideoComments(
+    String videoId, {
+    String? parentId,
+    int page = 0,
+    int limit = 20,
+    IwaraSite? site,
+    CancelToken? cancelToken,
+  }) async {
+    final normalizedParent = parentId?.trim();
+    final response = await _get(
+      _apiUri('/video/$videoId/comments'),
+      queryParameters: <String, dynamic>{
+        'page': page,
+        'limit': limit,
+        if (normalizedParent != null && normalizedParent.isNotEmpty)
+          'parent': normalizedParent,
+      },
+      site: site,
+      cancelToken: cancelToken,
+    );
+
+    return _parseCommentPage(
+      response.data,
+      fallbackPage: page,
+      fallbackLimit: limit,
+    );
   }
 
   /// 组装 Iwara `/search` 查询串：自由文本必须在 `{...}` 过滤块之前。
@@ -308,6 +934,7 @@ class IwaraApiClient {
     String query, {
     List<String> tags = const <String>[],
     ContentRating rating = ContentRating.all,
+    TimelineFilter? timeline,
   }) {
     final parts = <String>[];
     final trimmed = query.trim();
@@ -326,6 +953,12 @@ class IwaraApiClient {
         !trimmed.contains('{rating')) {
       parts.add('{rating=$ratingValue}');
     }
+    final dateBlock = timeline?.searchQueryBlock;
+    if (dateBlock != null &&
+        dateBlock.isNotEmpty &&
+        !trimmed.contains('{date')) {
+      parts.add(dateBlock);
+    }
     return parts.join(' ');
   }
 
@@ -337,6 +970,7 @@ class IwaraApiClient {
     SearchSort sort = SearchSort.relevance,
     List<String> tags = const <String>[],
     ContentRating rating = ContentRating.all,
+    TimelineFilter? timeline,
     IwaraSite? site,
     CancelToken? cancelToken,
   }) async {
@@ -344,6 +978,7 @@ class IwaraApiClient {
       query,
       tags: tags,
       rating: rating,
+      timeline: timeline,
     );
     final response = await _get(
       _apiUri('/search'),
@@ -357,7 +992,11 @@ class IwaraApiClient {
       site: site,
       cancelToken: cancelToken,
     );
-    return _parseVideoPage(response.data, fallbackPage: page, fallbackLimit: limit);
+    return _parseVideoPage(
+      response.data,
+      fallbackPage: page,
+      fallbackLimit: limit,
+    );
   }
 
   /// 从上游 `/tags` 拉取实时标签补全建议。
@@ -386,10 +1025,10 @@ class IwaraApiClient {
     final rawList = data['results'];
     final items = rawList is List
         ? rawList
-            .whereType<Map<String, dynamic>>()
-            .map(TagItem.fromJson)
-            .where((t) => t.id.isNotEmpty)
-            .toList()
+              .whereType<Map<String, dynamic>>()
+              .map(TagItem.fromJson)
+              .where((t) => t.id.isNotEmpty)
+              .toList()
         : const <TagItem>[];
 
     return PageResult<TagItem>(
@@ -419,6 +1058,7 @@ class IwaraApiClient {
 
     final response = await _get(
       uri,
+      attachAuth: false,
       extraHeaders: <String, String>{'X-Version': xVersion},
       site: site,
       cancelToken: cancelToken,
@@ -471,27 +1111,24 @@ class IwaraApiClient {
       final seenHosts = <String>{};
       for (final target in targetUris) {
         if (target.host.isEmpty || !seenHosts.add(target.host)) continue;
-        final cloned = cookies
-            .where((c) => c.name.trim().isNotEmpty)
-            .map((c) {
-              final copy = Cookie(c.name.trim(), c.value);
-              copy.path = '/';
-              copy.httpOnly = c.httpOnly;
-              copy.secure = c.secure;
-              copy.expires = c.expires;
-              copy.maxAge = c.maxAge;
-              final rawDomain = c.domain?.trim();
-              if (rawDomain != null && rawDomain.isNotEmpty) {
-                final bare = rawDomain.startsWith('.')
-                    ? rawDomain.substring(1)
-                    : rawDomain;
-                if (target.host == bare || target.host.endsWith('.$bare')) {
-                  copy.domain = rawDomain;
-                }
-              }
-              return copy;
-            })
-            .toList();
+        final cloned = cookies.where((c) => c.name.trim().isNotEmpty).map((c) {
+          final copy = Cookie(c.name.trim(), c.value);
+          copy.path = '/';
+          copy.httpOnly = c.httpOnly;
+          copy.secure = c.secure;
+          copy.expires = c.expires;
+          copy.maxAge = c.maxAge;
+          final rawDomain = c.domain?.trim();
+          if (rawDomain != null && rawDomain.isNotEmpty) {
+            final bare = rawDomain.startsWith('.')
+                ? rawDomain.substring(1)
+                : rawDomain;
+            if (target.host == bare || target.host.endsWith('.$bare')) {
+              copy.domain = rawDomain;
+            }
+          }
+          return copy;
+        }).toList();
 
         if (cloned.isNotEmpty) {
           await _cookieJar.saveFromResponse(target, cloned);
@@ -515,8 +1152,9 @@ class IwaraApiClient {
   Future<void> _refreshCachedCookiesQuietly(Uri uri) async {
     try {
       final cookies = await _cookieJar.loadForRequest(uri);
-      _cachedCookieHeader =
-          cookies.map((c) => '${c.name}=${c.value}').join('; ');
+      _cachedCookieHeader = cookies
+          .map((c) => '${c.name}=${c.value}')
+          .join('; ');
     } catch (_) {}
   }
 
@@ -565,10 +1203,10 @@ class IwaraApiClient {
     final rawResults = data['results'];
     final items = rawResults is List
         ? rawResults
-            .whereType<Map<String, dynamic>>()
-            .map(VideoItem.fromJson)
-            .where((v) => v.id.isNotEmpty)
-            .toList()
+              .whereType<Map<String, dynamic>>()
+              .map(VideoItem.fromJson)
+              .where((v) => v.id.isNotEmpty)
+              .toList()
         : const <VideoItem>[];
 
     return PageResult<VideoItem>(

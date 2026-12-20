@@ -2,7 +2,13 @@
 
 面向移动端的跨平台 Flutter Iwara 客户端，聚焦稳定的网络连通、精准的标签检索、手势播放体验与本地离线下载管理。
 
+[下载 Android 最新版](https://github.com/sakiko0901/IwaraFlow/releases/latest)
+
 ## 核心能力
+
+- 视频与图片浏览、搜索和榜单，支持账号登录、评论与回复、本地收藏和关注。
+- 观看历史按日和月份分组，可按标题、作者、视频 ID、站点和日期组合搜索。
+- 启动时静默检查 GitHub Releases，设置页支持手动检查。Android 下载完成后由系统确认安装，可取消下载或忽略版本。
 
 - **发现浏览**：支持主站（`www.iwara.tv`）与 AI 站（`www.iwara.ai`）切换，提供热门 / 最新 / 高赞 / 播放量 / 人气排序与全年龄 / R18 分级筛选。
 - **关键词搜索与中英日标签词典**：内置中英日标签词典并支持从社区 CDN 同步扩充；支持关键词搜索（相关度 / 最新 / 高赞 / 播放量）、自动匹配精确标签一键切换、以及标签组合浏览。
@@ -47,3 +53,27 @@ flutter build apk --release --split-per-abi --dart-define=cronetHttpNoPlay=true
 - 开发与架构约束：[AGENTS.md](AGENTS.md)
 - 变更记录：[CHANGELOG.md](CHANGELOG.md)
 - 迭代路线图：[docs/ROADMAP.md](docs/ROADMAP.md)
+
+## 如何发布新版本并自动推送更新
+
+准备 Flutter stable、JDK 17 和 Android SDK。先同步 pubspec.yaml 和 IwaraConstants 的版本，递增构建号，提交并推送 main。客户端启动时查询最新正式版，只有用户选择更新才会下载。
+
+自动发布可执行 `git tag vX.Y.Z && git push origin vX.Y.Z`（替换实际版本，PowerShell 5.1 分两行执行）。Actions 检查代码、测试、构建通用 APK 并发布校验文件。也可在 Actions 选择已有版本标签手动重跑。运行编号用作 versionCode，发布前确保高于上一版。
+
+手动发布时在 PowerShell 执行以下命令，使用尚未推送的版本号，避免重复触发流水线。
+
+```powershell
+flutter pub get
+flutter analyze
+flutter test -r expanded
+flutter build apk --release --dart-define=cronetHttpNoPlay=true
+$tag = 'v1.0.1'
+$apk = "IwaraFlow-$tag-android.apk"
+Copy-Item build/app/outputs/flutter-apk/app-release.apk $apk
+"$((Get-FileHash $apk -Algorithm SHA256).Hash.ToLower())  $apk" | Set-Content SHA256SUMS.txt -Encoding ascii
+gh release create $tag $apk SHA256SUMS.txt --target main --generate-notes --latest
+```
+
+覆盖安装需要沿用同一签名。配置 android/key.properties 的 storeFile（绝对路径或相对 android 的路径）、storePassword、keyAlias、keyPassword，或设置 ANDROID_KEYSTORE_PATH、ANDROID_KEYSTORE_PASSWORD、ANDROID_KEY_ALIAS、ANDROID_KEY_PASSWORD。CI 将路径变量替换成 ANDROID_KEYSTORE_BASE64，四项均存入 Actions Secrets。缺失密钥时使用调试签名，临时 runner 的签名可能每次不同，无法覆盖升级。请勿提交密钥。
+
+项目代码采用 MIT 许可证。第三方词典授权见 assets/data/LoveIwara-LICENSE.txt。

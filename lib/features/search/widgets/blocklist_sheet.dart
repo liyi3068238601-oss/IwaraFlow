@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:iwara_flow/data/models/block_rule.dart';
 import 'package:iwara_flow/data/services/blocklist_service.dart';
+import 'package:iwara_flow/features/shared/widgets/sakura_glass.dart';
 import 'package:provider/provider.dart';
 
 Future<void> showBlocklistSheet(BuildContext context) {
@@ -8,7 +9,11 @@ Future<void> showBlocklistSheet(BuildContext context) {
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
-    builder: (_) => const BlocklistSheet(),
+    backgroundColor: Colors.transparent,
+    builder: (_) => const SakuraGlassSurface(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      child: BlocklistSheet(),
+    ),
   );
 }
 
@@ -33,16 +38,16 @@ class _BlocklistSheetState extends State<BlocklistSheet> {
     final value = _controller.text.trim();
     if (value.isEmpty) return;
     final added = await context.read<BlocklistService>().addRule(
-          _selectedType,
-          value,
-        );
+      _selectedType,
+      value,
+    );
     if (!mounted) return;
     if (added) {
       _controller.clear();
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('该屏蔽规则已存在')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('该屏蔽规则已存在')));
     }
   }
 
@@ -108,10 +113,7 @@ class _BlocklistSheetState extends State<BlocklistSheet> {
                 ),
               ),
               const SizedBox(width: 8),
-              FilledButton(
-                onPressed: _addRule,
-                child: const Text('添加'),
-              ),
+              FilledButton(onPressed: _addRule, child: const Text('添加')),
             ],
           ),
           const SizedBox(height: 14),
