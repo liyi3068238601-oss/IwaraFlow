@@ -20,6 +20,10 @@ class _PlayerCore extends ChangeNotifier {
     this.onRequestFreshSources,
   }) : _speed = initialSpeed;
 
+  static const MethodChannel _deviceChannel = MethodChannel(
+    'com.iwaraflow.iwara_flow/player_device',
+  );
+
   final String title;
   List<VideoSource> sources;
   final Map<String, String> mediaHeaders;
@@ -33,6 +37,8 @@ class _PlayerCore extends ChangeNotifier {
   double _speed;
   double _volume = 1.0;
   double _brightness = 1.0;
+  bool _usingNativeBrightness = false;
+  bool _usingNativeVolume = false;
   bool _isLocked = false;
   bool _isInitializing = true;
   String? _error;
@@ -43,6 +49,7 @@ class _PlayerCore extends ChangeNotifier {
   double get speed => _speed;
   double get volume => _volume;
   double get brightness => _brightness;
+  bool get usingNativeBrightness => _usingNativeBrightness;
   bool get isLocked => _isLocked;
   bool get isInitializing => _isInitializing;
   String? get error => _error;
@@ -56,7 +63,42 @@ class _PlayerCore extends ChangeNotifier {
     return sources[_selectedSourceIndex];
   }
 
+  Future<void> syncDeviceLevels() async {
+    if (!Platform.isAndroid || _disposed) return;
+    var changed = false;
+    try {
+      final bright = await _deviceChannel.invokeMethod<double>('getBrightness');
+      if (bright != null && !_disposed) {
+        final next = bright.clamp(0.01, 1.0);
+        if ((next - _brightness).abs() > 0.001) {
+          _brightness = next;
+          changed = true;
+        }
+      }
+    } catch (_) {
+      // 保留应用内亮度回退状态。
+    }
+    try {
+      final vol = await _deviceChannel.invokeMethod<double>('getVolume');
+      if (vol != null && !_disposed) {
+        _volume = vol.clamp(0.0, 1.0);
+        _usingNativeVolume = true;
+        final ctrl = _controller;
+        if (ctrl != null) {
+          unawaited(ctrl.setVolume(1.0));
+        }
+        changed = true;
+      }
+    } catch (_) {
+      // 保留播放器实例音量回退状态。
+    }
+    if (changed && !_disposed) {
+      notifyListeners();
+    }
+  }
+
   Future<void> init() async {
+    unawaited(syncDeviceLevels());
     if (isLocal) {
       await _initializeFile(localFilePath!);
       return;
@@ -128,7 +170,7 @@ class _PlayerCore extends ChangeNotifier {
         await ctrl.dispose();
         return;
       }
-      await ctrl.setVolume(_volume);
+      await ctrl.setVolume(_usingNativeVolume ? 1.0 : _volume);
       await ctrl.setPlaybackSpeed(_speed);
       if (seekTo != null && seekTo > Duration.zero) {
         await ctrl.seekTo(seekTo);
@@ -217,20 +259,15 @@ class _PlayerCore extends ChangeNotifier {
       await ctrl.pause();
       unawaited(WakelockPlus.disable());
     } else {
+      if (ctrl.value.duration > Duration.zero &&
+          ctrl.value.position >=
+              ctrl.value.duration - const Duration(milliseconds: 300)) {
+        await ctrl.seekTo(Duration.zero);
+      }
       await ctrl.play();
       unawaited(WakelockPlus.enable());
     }
     notifyListeners();
-  }
-
-  Future<void> seekRelative(Duration delta) async {
-    final ctrl = _controller;
-    if (ctrl == null || !ctrl.value.isInitialized) return;
-    final duration = ctrl.value.duration;
-    var target = ctrl.value.position + delta;
-    if (target < Duration.zero) target = Duration.zero;
-    if (target > duration) target = duration;
-    await ctrl.seekTo(target);
   }
 
   Future<void> seekTo(Duration position) async {
@@ -251,31 +288,82 @@ class _PlayerCore extends ChangeNotifier {
 
   Future<void> setVolume(double value) async {
     _volume = value.clamp(0.0, 1.0);
-    await _controller?.setVolume(_volume);
     notifyListeners();
+    if (Platform.isAndroid) {
+      try {
+        await _deviceChannel.invokeMethod<bool>(
+          'setVolume',
+          <String, dynamic>{'value': _volume},
+        );
+        _usingNativeVolume = true;
+        final ctrl = _controller;
+        if (ctrl != null) {
+          unawaited(ctrl.setVolume(1.0));
+        }
+        return;
+      } catch (_) {
+        _usingNativeVolume = false;
+      }
+    }
+    await _controller?.setVolume(_volume);
   }
 
   void setBrightness(double value) {
-    _brightness = value.clamp(0.15, 1.0);
+    _brightness = value.clamp(0.01, 1.0);
     notifyListeners();
+    if (Platform.isAndroid) {
+      unawaited(
+        _deviceChannel
+            .invokeMethod<bool>(
+              'setBrightness',
+              <String, dynamic>{'value': _brightness},
+            )
+            .then((_) {
+              if (!_disposed && !_usingNativeBrightness) {
+                _usingNativeBrightness = true;
+                notifyListeners();
+              }
+            })
+            .catchError((_) {
+              if (!_disposed && _usingNativeBrightness) {
+                _usingNativeBrightness = false;
+                notifyListeners();
+              }
+            }),
+      );
+    }
   }
 
-  void toggleLock() {
-    _isLocked = !_isLocked;
+  void resetDeviceBrightness() {
+    if (!Platform.isAndroid || !_usingNativeBrightness) return;
+    _usingNativeBrightness = false;
+    unawaited(
+      _deviceChannel
+          .invokeMethod<void>('resetBrightness')
+          .catchError((_) {}),
+    );
+  }
+
+  void setLocked(bool value) {
+    if (_isLocked == value) return;
+    _isLocked = value;
     notifyListeners();
   }
 
   @override
   void dispose() {
     _disposed = true;
+    resetDeviceBrightness();
     unawaited(WakelockPlus.disable());
     _controller?.dispose();
     super.dispose();
   }
 }
 
-/// 手势增强播放器：支持双击播放/暂停、长按倍速并左右滑调速、左右滑进度（上滑取消）、
-/// 左侧亮度/右侧音量调节、全屏双指捏合缩放、清晰度切换与横屏全屏。
+/// 手势增强播放器：对齐 Bilibili 移动端手势逻辑：
+/// - 半屏（非全屏）：单击显隐控制栏、双击播放/暂停、长按临时倍速（左右滑调速）、
+///   任意区域左右滑调整进度（上滑取消，避让系统侧滑返回边缘）；纵向滑动交由页面滚动，不劫持亮度/音量。
+/// - 横屏全屏：额外开放左侧亮度/右侧音量（原生系统级控制）、双指捏合缩放与平移、防误触锁屏（含返回键拦截）。
 enum PlayerDragMode { none, undecided, seek, brightness, volume, pinchZoom }
 
 /// 仿 Bilibili 移动端播放器的纯手势判定与数值映射逻辑。
@@ -283,9 +371,13 @@ class BilibiliPlayerGestureLogic {
   const BilibiliPlayerGestureLogic._();
 
   static const double dragActivationSlop = 10.0;
+  static const double horizontalEdgeGuard = 20.0;
   static const double fullscreenVerticalEdgeGuard = 24.0;
   static const double seekCancelUpwardDelta = 56.0;
   static const double seekCancelTopEdgeY = 18.0;
+  static const Duration longPressTriggerDelay = Duration(milliseconds: 350);
+  static const Duration doubleTapTimeout = Duration(milliseconds: 240);
+  static const double doubleTapSlop = 48.0;
   static const double longPressSlideStep = 56.0;
 
   static PlayerDragMode resolveSingleFingerDragMode({
@@ -301,9 +393,18 @@ class BilibiliPlayerGestureLogic {
       return PlayerDragMode.undecided;
     }
     if (delta.dx.abs() >= delta.dy.abs()) {
+      if (width > horizontalEdgeGuard * 2 &&
+          (startX < horizontalEdgeGuard ||
+              startX > width - horizontalEdgeGuard)) {
+        return PlayerDragMode.none;
+      }
       return PlayerDragMode.seek;
     }
-    if (isFullscreen &&
+    // Bilibili 竖屏半屏模式下不劫持纵向滑动调亮度/音量。
+    if (!isFullscreen) {
+      return PlayerDragMode.none;
+    }
+    if (height > fullscreenVerticalEdgeGuard * 2 &&
         (startY < fullscreenVerticalEdgeGuard ||
             startY > height - fullscreenVerticalEdgeGuard)) {
       return PlayerDragMode.none;
@@ -325,7 +426,7 @@ class BilibiliPlayerGestureLogic {
     final totalSec = totalDuration.inSeconds;
     final spanSeconds = totalSec < 90
         ? math.max(15.0, totalSec.toDouble())
-        : math.min(totalSec * 0.4, 120.0);
+        : math.min(totalSec * 0.4, 90.0);
     final deltaMs = ((dx / width) * spanSeconds * 1000).round();
     var target = startPosition + Duration(milliseconds: deltaMs);
     if (target < Duration.zero) target = Duration.zero;
@@ -341,7 +442,17 @@ class BilibiliPlayerGestureLogic {
         currentY <= seekCancelTopEdgeY;
   }
 
-  static double resolveLongPressBoostSpeed(double dxFromOrigin) {
+  static double computeLongPressInitialSpeed(double currentNormalSpeed) {
+    return currentNormalSpeed >= 2.0 ? 3.0 : 2.0;
+  }
+
+  static double resolveLongPressBoostSpeed(
+    double dxFromOrigin, {
+    double baseBoost = 2.0,
+  }) {
+    if (baseBoost >= 3.0) {
+      return dxFromOrigin <= -longPressSlideStep ? 2.0 : 3.0;
+    }
     if (dxFromOrigin >= longPressSlideStep) return 3.0;
     if (dxFromOrigin <= -longPressSlideStep) return 1.5;
     return 2.0;
@@ -352,6 +463,367 @@ class BilibiliPlayerGestureLogic {
     required double gestureScale,
   }) {
     return (baseScale * gestureScale).clamp(1.0, 2.5);
+  }
+
+  static Offset clampPanOffset({
+    required Offset offset,
+    required double scale,
+    required Size viewport,
+  }) {
+    if (scale <= 1.01) return Offset.zero;
+    final maxDx = viewport.width * (scale - 1.0) / 2;
+    final maxDy = viewport.height * (scale - 1.0) / 2;
+    return Offset(
+      offset.dx.clamp(-maxDx, maxDx),
+      offset.dy.clamp(-maxDy, maxDy),
+    );
+  }
+}
+
+/// 基于原始指针事件的手势状态机，彻底消除 GestureDetector 的竞技场延迟与坐标漂移。
+class BilibiliPlayerGestureSurface extends StatefulWidget {
+  const BilibiliPlayerGestureSurface({
+    super.key,
+    required this.isFullscreen,
+    required this.isLocked,
+    required this.viewportSize,
+    this.onPointerDownInFullscreen,
+    required this.onSingleTap,
+    required this.onDoubleTap,
+    required this.onLongPressStart,
+    required this.onLongPressMove,
+    required this.onLongPressEnd,
+    required this.onSeekStart,
+    required this.onSeekUpdate,
+    required this.onSeekEnd,
+    required this.onSeekCancel,
+    required this.onBrightnessStart,
+    required this.onBrightnessUpdate,
+    required this.onVolumeStart,
+    required this.onVolumeUpdate,
+    required this.onVerticalDragEnd,
+    required this.onPinchStart,
+    required this.onPinchUpdate,
+    required this.onPinchEnd,
+  });
+
+  final bool isFullscreen;
+  final bool isLocked;
+  final Size viewportSize;
+  final VoidCallback? onPointerDownInFullscreen;
+  final VoidCallback onSingleTap;
+  final VoidCallback onDoubleTap;
+  final bool Function() onLongPressStart;
+  final void Function(double dxFromOrigin) onLongPressMove;
+  final VoidCallback onLongPressEnd;
+  final bool Function() onSeekStart;
+  final void Function(double dxFromDown, double startY, double currentY)
+  onSeekUpdate;
+  final VoidCallback onSeekEnd;
+  final VoidCallback onSeekCancel;
+  final VoidCallback onBrightnessStart;
+  final void Function(double cumulativeDeltaY) onBrightnessUpdate;
+  final VoidCallback onVolumeStart;
+  final void Function(double cumulativeDeltaY) onVolumeUpdate;
+  final VoidCallback onVerticalDragEnd;
+  final VoidCallback onPinchStart;
+  final void Function(double scaleRatio, Offset focalDelta) onPinchUpdate;
+  final VoidCallback onPinchEnd;
+
+  @override
+  State<BilibiliPlayerGestureSurface> createState() =>
+      _BilibiliPlayerGestureSurfaceState();
+}
+
+class _BilibiliPlayerGestureSurfaceState
+    extends State<BilibiliPlayerGestureSurface> {
+  final Map<int, Offset> _activePointers = <int, Offset>{};
+  int? _primaryPointerId;
+  Offset _downPosition = Offset.zero;
+  PlayerDragMode _dragMode = PlayerDragMode.none;
+  bool _isLongPressBoosting = false;
+  Timer? _longPressTimer;
+  Timer? _singleTapTimer;
+  Offset? _pendingTapPosition;
+  double _pinchInitialDistance = 1.0;
+  Offset _pinchInitialFocal = Offset.zero;
+
+  void _cancelTimers() {
+    _longPressTimer?.cancel();
+    _longPressTimer = null;
+    _singleTapTimer?.cancel();
+    _singleTapTimer = null;
+    _pendingTapPosition = null;
+  }
+
+  void _handlePointerDown(PointerDownEvent event) {
+    _activePointers[event.pointer] = event.localPosition;
+
+    if (_activePointers.length == 1) {
+      _primaryPointerId = event.pointer;
+      _downPosition = event.localPosition;
+      _dragMode = PlayerDragMode.undecided;
+      _isLongPressBoosting = false;
+
+      if (widget.isFullscreen && !widget.isLocked) {
+        widget.onPointerDownInFullscreen?.call();
+      }
+      if (!widget.isLocked) {
+        _longPressTimer?.cancel();
+        _longPressTimer = Timer(
+          BilibiliPlayerGestureLogic.longPressTriggerDelay,
+          () {
+            if (!mounted ||
+                widget.isLocked ||
+                _dragMode != PlayerDragMode.undecided ||
+                _activePointers.length != 1) {
+              return;
+            }
+            _singleTapTimer?.cancel();
+            _singleTapTimer = null;
+            _pendingTapPosition = null;
+            if (widget.onLongPressStart()) {
+              _isLongPressBoosting = true;
+            }
+          },
+        );
+      }
+      return;
+    }
+
+    if (_activePointers.length == 2) {
+      _longPressTimer?.cancel();
+      _longPressTimer = null;
+      _singleTapTimer?.cancel();
+      _singleTapTimer = null;
+      _pendingTapPosition = null;
+
+      if (_isLongPressBoosting) {
+        _isLongPressBoosting = false;
+        widget.onLongPressEnd();
+      }
+      if (_dragMode == PlayerDragMode.seek) {
+        widget.onSeekCancel();
+      } else if (_dragMode == PlayerDragMode.brightness ||
+          _dragMode == PlayerDragMode.volume) {
+        widget.onVerticalDragEnd();
+      }
+
+      if (widget.isFullscreen && !widget.isLocked) {
+        final points = _activePointers.values.toList(growable: false);
+        _pinchInitialDistance = math.max(1.0, (points[0] - points[1]).distance);
+        _pinchInitialFocal = (points[0] + points[1]) / 2;
+        _dragMode = PlayerDragMode.pinchZoom;
+        widget.onPinchStart();
+      } else {
+        _dragMode = PlayerDragMode.none;
+      }
+    }
+  }
+
+  void _handlePointerMove(PointerMoveEvent event) {
+    if (!_activePointers.containsKey(event.pointer)) return;
+    _activePointers[event.pointer] = event.localPosition;
+
+    if (_dragMode == PlayerDragMode.pinchZoom) {
+      if (_activePointers.length >= 2) {
+        final points = _activePointers.values.toList(growable: false);
+        final dist = math.max(1.0, (points[0] - points[1]).distance);
+        final focal = (points[0] + points[1]) / 2;
+        widget.onPinchUpdate(
+          dist / _pinchInitialDistance,
+          focal - _pinchInitialFocal,
+        );
+      }
+      return;
+    }
+
+    if (event.pointer != _primaryPointerId) return;
+
+    if (_isLongPressBoosting) {
+      widget.onLongPressMove(event.localPosition.dx - _downPosition.dx);
+      return;
+    }
+
+    if (widget.isLocked) {
+      if ((event.localPosition - _downPosition).distance >=
+          BilibiliPlayerGestureLogic.dragActivationSlop) {
+        _dragMode = PlayerDragMode.none;
+      }
+      return;
+    }
+
+    if (_dragMode == PlayerDragMode.undecided) {
+      final nextMode = BilibiliPlayerGestureLogic.resolveSingleFingerDragMode(
+        delta: event.localPosition - _downPosition,
+        startX: _downPosition.dx,
+        startY: _downPosition.dy,
+        width: widget.viewportSize.width,
+        height: widget.viewportSize.height,
+        isFullscreen: widget.isFullscreen,
+      );
+      if (nextMode == PlayerDragMode.undecided) return;
+
+      _longPressTimer?.cancel();
+      _longPressTimer = null;
+      _singleTapTimer?.cancel();
+      _singleTapTimer = null;
+      _pendingTapPosition = null;
+
+      if (nextMode == PlayerDragMode.none) {
+        _dragMode = PlayerDragMode.none;
+        return;
+      }
+      if (nextMode == PlayerDragMode.seek) {
+        if (!widget.onSeekStart()) {
+          _dragMode = PlayerDragMode.none;
+          return;
+        }
+        _dragMode = PlayerDragMode.seek;
+      } else if (nextMode == PlayerDragMode.brightness) {
+        _dragMode = PlayerDragMode.brightness;
+        widget.onBrightnessStart();
+      } else if (nextMode == PlayerDragMode.volume) {
+        _dragMode = PlayerDragMode.volume;
+        widget.onVolumeStart();
+      }
+    }
+
+    if (_dragMode == PlayerDragMode.seek) {
+      widget.onSeekUpdate(
+        event.localPosition.dx - _downPosition.dx,
+        _downPosition.dy,
+        event.localPosition.dy,
+      );
+    } else if (_dragMode == PlayerDragMode.brightness) {
+      widget.onBrightnessUpdate(_downPosition.dy - event.localPosition.dy);
+    } else if (_dragMode == PlayerDragMode.volume) {
+      widget.onVolumeUpdate(_downPosition.dy - event.localPosition.dy);
+    }
+  }
+
+  void _handlePointerUp(PointerUpEvent event) {
+    _activePointers.remove(event.pointer);
+    if (event.pointer == _primaryPointerId) {
+      _longPressTimer?.cancel();
+      _longPressTimer = null;
+    }
+
+    if (_isLongPressBoosting && event.pointer == _primaryPointerId) {
+      _isLongPressBoosting = false;
+      _dragMode = PlayerDragMode.none;
+      _primaryPointerId = null;
+      widget.onLongPressEnd();
+      return;
+    }
+
+    if (_dragMode == PlayerDragMode.pinchZoom) {
+      if (_activePointers.isEmpty) {
+        _dragMode = PlayerDragMode.none;
+        _primaryPointerId = null;
+        widget.onPinchEnd();
+      }
+      return;
+    }
+
+    if (event.pointer != _primaryPointerId) return;
+    _primaryPointerId = null;
+
+    if (_dragMode == PlayerDragMode.seek) {
+      _dragMode = PlayerDragMode.none;
+      widget.onSeekEnd();
+      return;
+    }
+    if (_dragMode == PlayerDragMode.brightness ||
+        _dragMode == PlayerDragMode.volume) {
+      _dragMode = PlayerDragMode.none;
+      widget.onVerticalDragEnd();
+      return;
+    }
+    if (_dragMode == PlayerDragMode.undecided) {
+      _dragMode = PlayerDragMode.none;
+      if (widget.isLocked) {
+        _singleTapTimer?.cancel();
+        _singleTapTimer = null;
+        _pendingTapPosition = null;
+        widget.onSingleTap();
+        return;
+      }
+
+      if (_singleTapTimer?.isActive == true &&
+          _pendingTapPosition != null &&
+          (event.localPosition - _pendingTapPosition!).distance <=
+              BilibiliPlayerGestureLogic.doubleTapSlop) {
+        _singleTapTimer?.cancel();
+        _singleTapTimer = null;
+        _pendingTapPosition = null;
+        widget.onDoubleTap();
+      } else {
+        _singleTapTimer?.cancel();
+        _pendingTapPosition = event.localPosition;
+        _singleTapTimer = Timer(BilibiliPlayerGestureLogic.doubleTapTimeout, () {
+          _singleTapTimer = null;
+          _pendingTapPosition = null;
+          if (mounted) widget.onSingleTap();
+        });
+      }
+    }
+  }
+
+  void _handlePointerCancel(PointerCancelEvent event) {
+    _activePointers.remove(event.pointer);
+    if (event.pointer == _primaryPointerId) {
+      _longPressTimer?.cancel();
+      _longPressTimer = null;
+    }
+
+    if (_isLongPressBoosting && event.pointer == _primaryPointerId) {
+      _isLongPressBoosting = false;
+      _dragMode = PlayerDragMode.none;
+      _primaryPointerId = null;
+      widget.onLongPressEnd();
+      return;
+    }
+
+    if (_dragMode == PlayerDragMode.pinchZoom) {
+      if (_activePointers.isEmpty) {
+        _dragMode = PlayerDragMode.none;
+        _primaryPointerId = null;
+        widget.onPinchEnd();
+      }
+      return;
+    }
+
+    if (event.pointer != _primaryPointerId) return;
+    _primaryPointerId = null;
+
+    if (_dragMode == PlayerDragMode.seek) {
+      _dragMode = PlayerDragMode.none;
+      widget.onSeekCancel();
+    } else if (_dragMode == PlayerDragMode.brightness ||
+        _dragMode == PlayerDragMode.volume) {
+      _dragMode = PlayerDragMode.none;
+      widget.onVerticalDragEnd();
+    } else {
+      _dragMode = PlayerDragMode.none;
+    }
+  }
+
+  @override
+  void dispose() {
+    _cancelTimers();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: _handlePointerDown,
+      onPointerMove: _handlePointerMove,
+      onPointerUp: _handlePointerUp,
+      onPointerCancel: _handlePointerCancel,
+    );
   }
 }
 
@@ -410,18 +882,25 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
   Timer? _hintTimer;
   bool _isLongPressBoosting = false;
   double _speedBeforeBoost = 1.0;
+  double _baseBoostSpeed = 2.0;
   double _boostSpeed = 2.0;
 
-  PlayerDragMode _dragMode = PlayerDragMode.none;
-  Offset _gestureStartFocal = Offset.zero;
-  double _lastDragY = 0;
+  PlayerDragMode _activeOverlayDragMode = PlayerDragMode.none;
+  double _dragStartLevel = 1.0;
   Duration _seekDragStartPos = Duration.zero;
   Duration? _seekDragTargetPos;
   bool _seekCancelled = false;
 
+  // 底部 Slider 拖动时延迟 seek，仅松手提交一次。
+  Duration? _sliderDragStartPos;
+  Duration? _sliderDragPos;
+
+  // 全屏双指缩放与平移
+  bool _isPinching = false;
   double _videoScale = 1.0;
+  Offset _videoOffset = Offset.zero;
   double _pinchBaseScale = 1.0;
-  double _pinchStartScale = 1.0;
+  Offset _pinchBaseOffset = Offset.zero;
 
   @override
   void initState() {
@@ -465,10 +944,10 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
 
   void _restartHideTimer() {
     _hideTimer?.cancel();
-    _hideTimer = Timer(const Duration(seconds: 3), () {
-      if (!mounted) return;
+    _hideTimer = Timer(const Duration(milliseconds: 3500), () {
+      if (!mounted || _sliderDragPos != null) return;
       final playing = _core.controller?.value.isPlaying ?? false;
-      if (playing && _showControls) {
+      if ((playing || _core.isLocked) && _showControls) {
         setState(() => _showControls = false);
       }
     });
@@ -498,6 +977,7 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
   }
 
   Future<void> _enterFullscreen() async {
+    unawaited(_core.syncDeviceLevels());
     await SystemChrome.setPreferredOrientations(<DeviceOrientation>[
       DeviceOrientation.landscapeLeft,
       DeviceOrientation.landscapeRight,
@@ -507,24 +987,18 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
 
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => PopScope(
-          canPop: true,
-          onPopInvokedWithResult: (didPop, _) {
-            if (didPop) {
-              _restorePortraitSystemUi();
-            }
-          },
-          child: Scaffold(
-            backgroundColor: Colors.black,
-            body: GestureVideoPlayer._fullscreen(core: _core),
-          ),
+        builder: (_) => Scaffold(
+          backgroundColor: Colors.black,
+          body: GestureVideoPlayer._fullscreen(core: _core),
         ),
       ),
     );
+    _core.setLocked(false);
     await _restorePortraitSystemUi();
   }
 
   Future<void> _exitFullscreen() async {
+    _core.setLocked(false);
     await _restorePortraitSystemUi();
     if (mounted && Navigator.of(context).canPop()) {
       Navigator.of(context).pop();
@@ -622,16 +1096,26 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
   Widget build(BuildContext context) {
     final ctrl = _core.controller;
     final theme = Theme.of(context);
-    return LayoutBuilder(
+    final playerContent = LayoutBuilder(
       builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final height = constraints.maxHeight;
+        final viewport = Size(constraints.maxWidth, constraints.maxHeight);
         final hudVisible = !_core.isLocked && _showControls && ctrl != null;
-        final showSeekOverlay = _dragMode == PlayerDragMode.seek &&
+        final showSeekOverlay = _activeOverlayDragMode == PlayerDragMode.seek &&
             _seekDragTargetPos != null &&
             ctrl != null;
-        final showBarOverlay = _dragMode == PlayerDragMode.brightness ||
-            _dragMode == PlayerDragMode.volume;
+        final showSliderPreview = _sliderDragPos != null && ctrl != null;
+        final showBarOverlay =
+            _activeOverlayDragMode == PlayerDragMode.brightness ||
+            _activeOverlayDragMode == PlayerDragMode.volume;
+        final showMiniBar =
+            ((!_showControls && !_core.isLocked) || showSeekOverlay) &&
+            ctrl != null &&
+            ctrl.value.isInitialized;
+        final showLockButton = widget.isFullscreen &&
+            _showControls &&
+            !_isLongPressBoosting &&
+            !showSeekOverlay &&
+            !showBarOverlay;
 
         return Container(
           color: Colors.black,
@@ -640,21 +1124,24 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
             children: <Widget>[
               if (ctrl != null && ctrl.value.isInitialized)
                 ClipRect(
-                  child: Transform.scale(
-                    scale: widget.isFullscreen ? _videoScale : 1.0,
-                    child: Center(
-                      child: AspectRatio(
-                        aspectRatio: ctrl.value.aspectRatio > 0
-                            ? ctrl.value.aspectRatio
-                            : 16 / 9,
-                        child: VideoPlayer(ctrl),
+                  child: Transform.translate(
+                    offset: widget.isFullscreen ? _videoOffset : Offset.zero,
+                    child: Transform.scale(
+                      scale: widget.isFullscreen ? _videoScale : 1.0,
+                      child: Center(
+                        child: AspectRatio(
+                          aspectRatio: ctrl.value.aspectRatio > 0
+                              ? ctrl.value.aspectRatio
+                              : 16 / 9,
+                          child: VideoPlayer(ctrl),
+                        ),
                       ),
                     ),
                   ),
                 ),
 
-              // 左侧滑动亮度调节模拟遮罩
-              if (_core.brightness < 0.99)
+              // 仅在非原生窗口亮度控制（或回退平台）时叠加遮罩。
+              if (!_core.usingNativeBrightness && _core.brightness < 0.99)
                 IgnorePointer(
                   child: Container(
                     color: Colors.black.withValues(
@@ -663,60 +1150,62 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
                   ),
                 ),
 
-              // Bilibili 手势检测层（禁止混用 onScale* 与 onHorizontalDrag*/onVerticalDrag*）
+              // Bilibili 手势状态机（原始指针事件驱动，无手势竞技场延迟）
               Positioned.fill(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
+                child: BilibiliPlayerGestureSurface(
+                  isFullscreen: widget.isFullscreen,
+                  isLocked: _core.isLocked,
+                  viewportSize: viewport,
+                  onPointerDownInFullscreen: () {
+                    unawaited(_core.syncDeviceLevels());
+                  },
+                  onSingleTap: () {
                     setState(() => _showControls = !_showControls);
                     if (_showControls) _restartHideTimer();
                   },
                   onDoubleTap: () {
-                    if (_core.isLocked) {
-                      _showTransientHint(
-                        '屏幕已锁定',
-                        icon: Icons.lock_outline_rounded,
-                      );
-                      setState(() => _showControls = true);
-                      _restartHideTimer();
-                      return;
-                    }
                     final v = _core.controller?.value;
                     if (v == null || !v.isInitialized) return;
                     final willPlay = !v.isPlaying;
                     _core.togglePlayPause();
+                    if (willPlay) {
+                      setState(() => _showControls = false);
+                    } else {
+                      _hideTimer?.cancel();
+                      setState(() => _showControls = true);
+                    }
                     _showTransientHint(
                       willPlay ? '继续播放' : '已暂停',
                       icon: willPlay
                           ? Icons.play_arrow_rounded
                           : Icons.pause_rounded,
                     );
-                    _restartHideTimer();
                   },
-                  onLongPressStart: (_) {
-                    if (_core.isLocked) {
-                      _showTransientHint(
-                        '屏幕已锁定',
-                        icon: Icons.lock_outline_rounded,
-                      );
-                      setState(() => _showControls = true);
-                      _restartHideTimer();
-                      return;
-                    }
+                  onLongPressStart: () {
                     final v = _core.controller?.value;
-                    if (v == null || !v.isInitialized || !v.isPlaying) return;
+                    if (v == null || !v.isInitialized || !v.isPlaying) {
+                      return false;
+                    }
                     HapticFeedback.lightImpact();
+                    _hideTimer?.cancel();
                     _speedBeforeBoost = _core.speed;
+                    _baseBoostSpeed =
+                        BilibiliPlayerGestureLogic.computeLongPressInitialSpeed(
+                          _core.speed,
+                        );
+                    _boostSpeed = _baseBoostSpeed;
                     _isLongPressBoosting = true;
-                    _boostSpeed = 2.0;
-                    _core.setSpeed(2.0);
+                    _showControls = false;
+                    _core.setSpeed(_boostSpeed);
                     setState(() {});
+                    return true;
                   },
-                  onLongPressMoveUpdate: (details) {
+                  onLongPressMove: (dxFromOrigin) {
                     if (!_isLongPressBoosting) return;
                     final next =
                         BilibiliPlayerGestureLogic.resolveLongPressBoostSpeed(
-                          details.offsetFromOrigin.dx,
+                          dxFromOrigin,
+                          baseBoost: _baseBoostSpeed,
                         );
                     if ((next - _boostSpeed).abs() > 0.01) {
                       HapticFeedback.selectionClick();
@@ -724,142 +1213,142 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
                       _core.setSpeed(next);
                     }
                   },
-                  onLongPressEnd: (_) => _endLongPressBoost(),
-                  onLongPressCancel: _endLongPressBoost,
-                  onScaleStart: (details) {
-                    if (_core.isLocked) {
-                      _showTransientHint(
-                        '屏幕已锁定',
-                        icon: Icons.lock_outline_rounded,
-                      );
-                      setState(() {
-                        _dragMode = PlayerDragMode.none;
-                        _showControls = true;
-                      });
-                      _restartHideTimer();
-                      return;
+                  onLongPressEnd: _endLongPressBoost,
+                  onSeekStart: () {
+                    final v = _core.controller?.value;
+                    if (v == null ||
+                        !v.isInitialized ||
+                        v.duration <= Duration.zero) {
+                      return false;
                     }
-                    _seekCancelled = false;
-                    _seekDragTargetPos = null;
-                    _gestureStartFocal = details.localFocalPoint;
-                    _lastDragY = details.localFocalPoint.dy;
-                    if (details.pointerCount >= 2 && widget.isFullscreen) {
-                      _dragMode = PlayerDragMode.pinchZoom;
-                      _pinchBaseScale = _videoScale;
-                      _pinchStartScale = 1.0;
-                    } else {
-                      _dragMode = PlayerDragMode.undecided;
-                    }
+                    _hideTimer?.cancel();
+                    setState(() {
+                      _activeOverlayDragMode = PlayerDragMode.seek;
+                      _showControls = false;
+                      _seekDragStartPos = v.position;
+                      _seekDragTargetPos = v.position;
+                      _seekCancelled = false;
+                    });
+                    return true;
                   },
-                  onScaleUpdate: (details) {
-                    if (_core.isLocked || _dragMode == PlayerDragMode.none) {
+                  onSeekUpdate: (dxFromDown, startY, currentY) {
+                    final v = _core.controller?.value;
+                    if (v == null || !v.isInitialized || viewport.width <= 0) {
                       return;
                     }
-                    if (details.pointerCount >= 2 && widget.isFullscreen) {
-                      if (_dragMode != PlayerDragMode.pinchZoom) {
-                        _dragMode = PlayerDragMode.pinchZoom;
-                        _pinchBaseScale = _videoScale;
-                        _pinchStartScale =
-                            details.scale == 0 ? 1.0 : details.scale;
-                        _seekDragTargetPos = null;
-                        _seekCancelled = false;
-                      }
-                      final relativeScale = details.scale / _pinchStartScale;
-                      final nextScale =
-                          BilibiliPlayerGestureLogic.computePinchScale(
-                            baseScale: _pinchBaseScale,
-                            gestureScale: relativeScale,
-                          );
-                      setState(() => _videoScale = nextScale);
-                      _showTransientHint(
-                        '画面缩放 ${(nextScale * 100).round()}%',
-                        icon: Icons.pinch_rounded,
-                      );
-                      return;
+                    final nextTarget =
+                        BilibiliPlayerGestureLogic.computeSeekTarget(
+                          startPosition: _seekDragStartPos,
+                          totalDuration: v.duration,
+                          dx: dxFromDown,
+                          width: viewport.width,
+                        );
+                    final nextCancelled =
+                        BilibiliPlayerGestureLogic.shouldCancelSeek(
+                          startY: startY,
+                          currentY: currentY,
+                        );
+                    if (nextCancelled != _seekCancelled) {
+                      HapticFeedback.selectionClick();
                     }
-
-                    if (_dragMode == PlayerDragMode.pinchZoom) return;
-
-                    if (_dragMode == PlayerDragMode.undecided) {
-                      final nextMode =
-                          BilibiliPlayerGestureLogic.resolveSingleFingerDragMode(
-                            delta:
-                                details.localFocalPoint - _gestureStartFocal,
-                            startX: _gestureStartFocal.dx,
-                            startY: _gestureStartFocal.dy,
-                            width: width,
-                            height: height,
-                            isFullscreen: widget.isFullscreen,
-                          );
-                      if (nextMode == PlayerDragMode.none) {
-                        setState(() => _dragMode = PlayerDragMode.none);
-                        return;
-                      }
-                      if (nextMode == PlayerDragMode.undecided) {
-                        return;
-                      }
-                      if (nextMode == PlayerDragMode.seek) {
-                        final v = _core.controller?.value;
-                        if (v == null ||
-                            !v.isInitialized ||
-                            v.duration <= Duration.zero) {
-                          _dragMode = PlayerDragMode.none;
-                          return;
-                        }
-                        _dragMode = PlayerDragMode.seek;
-                        _seekDragStartPos = v.position;
-                        _seekDragTargetPos = v.position;
-                        _seekCancelled = false;
-                      } else {
-                        _dragMode = nextMode;
-                        _lastDragY = details.localFocalPoint.dy;
-                      }
-                    }
-
-                    if (_dragMode == PlayerDragMode.seek) {
-                      final v = _core.controller?.value;
-                      if (v == null || !v.isInitialized || width <= 0) return;
-                      final nextTarget =
-                          BilibiliPlayerGestureLogic.computeSeekTarget(
-                            startPosition: _seekDragStartPos,
-                            totalDuration: v.duration,
-                            dx: details.localFocalPoint.dx -
-                                _gestureStartFocal.dx,
-                            width: width,
-                          );
-                      final nextCancelled =
-                          BilibiliPlayerGestureLogic.shouldCancelSeek(
-                            startY: _gestureStartFocal.dy,
-                            currentY: details.localFocalPoint.dy,
-                          );
-                      setState(() {
-                        _seekDragTargetPos = nextTarget;
-                        _seekCancelled = nextCancelled;
-                      });
-                    } else if (_dragMode == PlayerDragMode.brightness ||
-                        _dragMode == PlayerDragMode.volume) {
-                      if (height <= 0) return;
-                      final deltaY = _lastDragY - details.localFocalPoint.dy;
-                      _lastDragY = details.localFocalPoint.dy;
-                      final ratioDelta = deltaY / (height * 0.72);
-                      if (_dragMode == PlayerDragMode.brightness) {
-                        _core.setBrightness(_core.brightness + ratioDelta);
-                      } else {
-                        _core.setVolume(_core.volume + ratioDelta);
-                      }
-                      setState(() {});
-                    }
+                    setState(() {
+                      _seekDragTargetPos = nextTarget;
+                      _seekCancelled = nextCancelled;
+                    });
                   },
-                  onScaleEnd: (_) {
-                    if (_dragMode == PlayerDragMode.seek &&
-                        !_seekCancelled &&
-                        _seekDragTargetPos != null) {
+                  onSeekEnd: () {
+                    if (!_seekCancelled && _seekDragTargetPos != null) {
                       _core.seekTo(_seekDragTargetPos!);
                     }
                     setState(() {
-                      _dragMode = PlayerDragMode.none;
+                      _activeOverlayDragMode = PlayerDragMode.none;
                       _seekDragTargetPos = null;
                       _seekCancelled = false;
+                    });
+                  },
+                  onSeekCancel: () {
+                    setState(() {
+                      _activeOverlayDragMode = PlayerDragMode.none;
+                      _seekDragTargetPos = null;
+                      _seekCancelled = false;
+                    });
+                  },
+                  onBrightnessStart: () {
+                    _hideTimer?.cancel();
+                    _dragStartLevel = _core.brightness;
+                    setState(() {
+                      _activeOverlayDragMode = PlayerDragMode.brightness;
+                      _showControls = false;
+                    });
+                  },
+                  onBrightnessUpdate: (cumulativeDeltaY) {
+                    if (viewport.height <= 0) return;
+                    final next =
+                        (_dragStartLevel +
+                                cumulativeDeltaY / (viewport.height * 0.68))
+                            .clamp(0.01, 1.0);
+                    _core.setBrightness(next);
+                  },
+                  onVolumeStart: () {
+                    _hideTimer?.cancel();
+                    _dragStartLevel = _core.volume;
+                    setState(() {
+                      _activeOverlayDragMode = PlayerDragMode.volume;
+                      _showControls = false;
+                    });
+                  },
+                  onVolumeUpdate: (cumulativeDeltaY) {
+                    if (viewport.height <= 0) return;
+                    final next =
+                        (_dragStartLevel +
+                                cumulativeDeltaY / (viewport.height * 0.68))
+                            .clamp(0.0, 1.0);
+                    _core.setVolume(next);
+                  },
+                  onVerticalDragEnd: () {
+                    setState(() {
+                      _activeOverlayDragMode = PlayerDragMode.none;
+                    });
+                  },
+                  onPinchStart: () {
+                    _hideTimer?.cancel();
+                    _pinchBaseScale = _videoScale;
+                    _pinchBaseOffset = _videoOffset;
+                    setState(() {
+                      _isPinching = true;
+                      _activeOverlayDragMode = PlayerDragMode.pinchZoom;
+                      _showControls = false;
+                    });
+                  },
+                  onPinchUpdate: (scaleRatio, focalDelta) {
+                    final nextScale =
+                        BilibiliPlayerGestureLogic.computePinchScale(
+                          baseScale: _pinchBaseScale,
+                          gestureScale: scaleRatio,
+                        );
+                    final nextOffset =
+                        BilibiliPlayerGestureLogic.clampPanOffset(
+                          offset: _pinchBaseOffset + focalDelta,
+                          scale: nextScale,
+                          viewport: viewport,
+                        );
+                    setState(() {
+                      _videoScale = nextScale;
+                      _videoOffset = nextOffset;
+                    });
+                    _showTransientHint(
+                      '画面缩放 ${(nextScale * 100).round()}%',
+                      icon: Icons.pinch_rounded,
+                    );
+                  },
+                  onPinchEnd: () {
+                    setState(() {
+                      _isPinching = false;
+                      _activeOverlayDragMode = PlayerDragMode.none;
+                      if (_videoScale <= 1.03) {
+                        _videoScale = 1.0;
+                        _videoOffset = Offset.zero;
+                      }
                     });
                   },
                 ),
@@ -912,22 +1401,22 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
                   ),
                 ),
 
-              // 长按倍速提示（支持左右滑切换 1.5x / 2.0x / 3.0x）
+              // 长按倍速提示（档位高亮 + 左右滑调速）
               if (_isLongPressBoosting)
                 Positioned(
                   top: 16,
                   left: 0,
                   right: 0,
                   child: Center(
-                    child: _FloatingPill(
-                      icon: Icons.fast_forward_rounded,
-                      text:
-                          '${_boostSpeed.toStringAsFixed(1)}x 倍速播放中 · 左右滑调速',
+                    child: _LongPressBoostPill(
+                      activeSpeed: _boostSpeed,
+                      baseBoostSpeed: _baseBoostSpeed,
+                      accentColor: theme.colorScheme.primary,
                     ),
                   ),
                 ),
 
-              // 进度拖拽 / 上滑取消预览提示
+              // 进度拖拽 / Slider 拖动预览提示
               if (showSeekOverlay)
                 Center(
                   child: _seekCancelled
@@ -941,20 +1430,31 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
                           start: _seekDragStartPos,
                           duration: ctrl.value.duration,
                           accentColor: theme.colorScheme.primary,
+                          showCancelHint: true,
                         ),
+                )
+              else if (showSliderPreview)
+                Center(
+                  child: _SeekPreviewPill(
+                    target: _sliderDragPos!,
+                    start: _sliderDragStartPos ?? ctrl.value.position,
+                    duration: ctrl.value.duration,
+                    accentColor: theme.colorScheme.primary,
+                    showCancelHint: false,
+                  ),
                 )
               else if (showBarOverlay)
                 Center(
                   child: _LevelBarPill(
-                    icon: _dragMode == PlayerDragMode.brightness
+                    icon: _activeOverlayDragMode == PlayerDragMode.brightness
                         ? Icons.brightness_6_rounded
                         : (_core.volume <= 0.01
                               ? Icons.volume_off_rounded
                               : Icons.volume_up_rounded),
-                    value: _dragMode == PlayerDragMode.brightness
+                    value: _activeOverlayDragMode == PlayerDragMode.brightness
                         ? _core.brightness
                         : _core.volume,
-                    label: _dragMode == PlayerDragMode.brightness
+                    label: _activeOverlayDragMode == PlayerDragMode.brightness
                         ? '${(_core.brightness * 100).round()}%'
                         : '${(_core.volume * 100).round()}%',
                     accentColor: theme.colorScheme.primary,
@@ -969,16 +1469,17 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
                 ),
 
               // 全屏放大后提供还原画面快捷按钮
-              if (widget.isFullscreen &&
-                  _videoScale > 1.02 &&
-                  _dragMode != PlayerDragMode.pinchZoom)
+              if (widget.isFullscreen && _videoScale > 1.02 && !_isPinching)
                 Positioned(
-                  bottom: _showControls ? 78 : 18,
+                  bottom: _showControls && !_core.isLocked ? 78 : 18,
                   left: 0,
                   right: 0,
                   child: Center(
                     child: GestureDetector(
-                      onTap: () => setState(() => _videoScale = 1.0),
+                      onTap: () => setState(() {
+                        _videoScale = 1.0;
+                        _videoOffset = Offset.zero;
+                      }),
                       child: const _FloatingPill(
                         icon: Icons.zoom_out_map_rounded,
                         text: '还原画面',
@@ -987,27 +1488,8 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
                   ),
                 ),
 
-              // 锁屏后仅展示解锁按钮
-              if (_core.isLocked && _showControls)
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Padding(
-                    padding: const EdgeInsets.only(left: 16),
-                    child: IconButton.filledTonal(
-                      onPressed: () {
-                        _core.toggleLock();
-                        _restartHideTimer();
-                      },
-                      icon: const Icon(Icons.lock_outline_rounded),
-                    ),
-                  ),
-                ),
-
-              // 隐藏控制栏时的底部 2px 迷你进度条
-              if (!_showControls &&
-                  !_core.isLocked &&
-                  ctrl != null &&
-                  ctrl.value.isInitialized)
+              // 隐藏控制栏或手势拖拽进度时的底部迷你进度条
+              if (showMiniBar)
                 Positioned(
                   left: 0,
                   right: 0,
@@ -1017,18 +1499,25 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
                       valueListenable: ctrl,
                       builder: (context, value, _) {
                         final durMs = value.duration.inMilliseconds;
+                        final displayPos = showSeekOverlay
+                            ? (_seekCancelled
+                                  ? _seekDragStartPos
+                                  : _seekDragTargetPos!)
+                            : value.position;
                         final progress = durMs > 0
-                            ? (value.position.inMilliseconds / durMs).clamp(
+                            ? (displayPos.inMilliseconds / durMs).clamp(
                                 0.0,
                                 1.0,
                               )
                             : 0.0;
                         return LinearProgressIndicator(
                           value: progress,
-                          minHeight: 2,
+                          minHeight: showSeekOverlay ? 3.5 : 2,
                           backgroundColor: Colors.white24,
                           valueColor: AlwaysStoppedAnimation<Color>(
-                            theme.colorScheme.primary,
+                            showSeekOverlay && _seekCancelled
+                                ? const Color(0xFFEF4444)
+                                : theme.colorScheme.primary,
                           ),
                         );
                       },
@@ -1047,6 +1536,7 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
                       core: _core,
                       controller: ctrl,
                       isFullscreen: widget.isFullscreen,
+                      sliderDragPos: _sliderDragPos,
                       onBack: widget.onBack,
                       onTogglePlay: () {
                         _core.togglePlayPause();
@@ -1061,11 +1551,72 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
                       },
                       onOpenQuality: _openQualityPicker,
                       onOpenSpeed: _openSpeedPicker,
-                      onToggleLock: () {
-                        _core.toggleLock();
+                      onSliderDragStart: (pos) {
+                        _hideTimer?.cancel();
+                        setState(() {
+                          _sliderDragStartPos = pos;
+                          _sliderDragPos = pos;
+                        });
+                      },
+                      onSliderDragChanged: (pos) {
+                        setState(() => _sliderDragPos = pos);
+                      },
+                      onSliderDragEnd: (pos) {
+                        _core.seekTo(pos);
+                        setState(() {
+                          _sliderDragStartPos = null;
+                          _sliderDragPos = null;
+                        });
                         _restartHideTimer();
                       },
-                      onUserInteraction: _restartHideTimer,
+                    ),
+                  ),
+                ),
+
+              // 全屏防误触锁屏/解锁悬浮按钮（对齐 Bilibili 左侧居中位置）
+              if (showLockButton)
+                Positioned.fill(
+                  child: SafeArea(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 16),
+                        child: Material(
+                          color: Colors.transparent,
+                          child: InkWell(
+                            key: const ValueKey<String>('player_lock_button'),
+                            customBorder: const CircleBorder(),
+                            onTap: () {
+                              final nextLocked = !_core.isLocked;
+                              _core.setLocked(nextLocked);
+                              setState(() => _showControls = true);
+                              _showTransientHint(
+                                nextLocked ? '已锁定屏幕手势' : '已解锁',
+                                icon: nextLocked
+                                    ? Icons.lock_outline_rounded
+                                    : Icons.lock_open_rounded,
+                              );
+                              _restartHideTimer();
+                            },
+                            child: Container(
+                              width: 44,
+                              height: 44,
+                              decoration: BoxDecoration(
+                                color: Colors.black54,
+                                shape: BoxShape.circle,
+                                border: Border.all(color: Colors.white24),
+                              ),
+                              child: Icon(
+                                _core.isLocked
+                                    ? Icons.lock_rounded
+                                    : Icons.lock_open_rounded,
+                                color: Colors.white,
+                                size: 22,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -1073,6 +1624,92 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
           ),
         );
       },
+    );
+
+    if (widget.isFullscreen) {
+      return PopScope(
+        canPop: !_core.isLocked,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) {
+            unawaited(_restorePortraitSystemUi());
+          } else {
+            setState(() => _showControls = true);
+            _showTransientHint(
+              '屏幕已锁定，点击左侧锁图标解锁',
+              icon: Icons.lock_outline_rounded,
+            );
+            _restartHideTimer();
+          }
+        },
+        child: playerContent,
+      );
+    }
+    return playerContent;
+  }
+}
+
+class _LongPressBoostPill extends StatelessWidget {
+  const _LongPressBoostPill({
+    required this.activeSpeed,
+    required this.baseBoostSpeed,
+    required this.accentColor,
+  });
+
+  final double activeSpeed;
+  final double baseBoostSpeed;
+  final Color accentColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final stops = baseBoostSpeed >= 3.0
+        ? const <double>[2.0, 3.0]
+        : const <double>[1.5, 2.0, 3.0];
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.black87,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white24),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          const Icon(Icons.fast_forward_rounded, color: Colors.white, size: 17),
+          const SizedBox(width: 6),
+          for (var i = 0; i < stops.length; i++) ...<Widget>[
+            if (i > 0)
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 4),
+                child: Text(
+                  '·',
+                  style: TextStyle(color: Colors.white38, fontSize: 12),
+                ),
+              ),
+            Text(
+              '${stops[i].toStringAsFixed(1)}x',
+              style: TextStyle(
+                color: (stops[i] - activeSpeed).abs() < 0.01
+                    ? accentColor
+                    : Colors.white54,
+                fontWeight: (stops[i] - activeSpeed).abs() < 0.01
+                    ? FontWeight.w800
+                    : FontWeight.w500,
+                fontSize: 13,
+              ),
+            ),
+          ],
+          const SizedBox(width: 8),
+          const Text(
+            '倍速播放中 · 左右滑调速',
+            style: TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w600,
+              fontSize: 12,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -1124,12 +1761,14 @@ class _SeekPreviewPill extends StatelessWidget {
     required this.start,
     required this.duration,
     required this.accentColor,
+    required this.showCancelHint,
   });
 
   final Duration target;
   final Duration start;
   final Duration duration;
   final Color accentColor;
+  final bool showCancelHint;
 
   @override
   Widget build(BuildContext context) {
@@ -1186,11 +1825,13 @@ class _SeekPreviewPill extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(height: 6),
-          const Text(
-            '上滑取消',
-            style: TextStyle(color: Colors.white60, fontSize: 11),
-          ),
+          if (showCancelHint) ...<Widget>[
+            const SizedBox(height: 6),
+            const Text(
+              '上滑取消',
+              style: TextStyle(color: Colors.white60, fontSize: 11),
+            ),
+          ],
         ],
       ),
     );
@@ -1256,25 +1897,29 @@ class _PlayerHud extends StatelessWidget {
     required this.core,
     required this.controller,
     required this.isFullscreen,
+    this.sliderDragPos,
     this.onBack,
     required this.onTogglePlay,
     required this.onToggleFullscreen,
     required this.onOpenQuality,
     required this.onOpenSpeed,
-    required this.onToggleLock,
-    required this.onUserInteraction,
+    required this.onSliderDragStart,
+    required this.onSliderDragChanged,
+    required this.onSliderDragEnd,
   });
 
   final _PlayerCore core;
   final VideoPlayerController controller;
   final bool isFullscreen;
+  final Duration? sliderDragPos;
   final VoidCallback? onBack;
   final VoidCallback onTogglePlay;
   final VoidCallback onToggleFullscreen;
   final VoidCallback onOpenQuality;
   final VoidCallback onOpenSpeed;
-  final VoidCallback onToggleLock;
-  final VoidCallback onUserInteraction;
+  final ValueChanged<Duration> onSliderDragStart;
+  final ValueChanged<Duration> onSliderDragChanged;
+  final ValueChanged<Duration> onSliderDragEnd;
 
   Widget _wrapSafeArea(Widget child, {required bool top, required bool bottom}) {
     if (!isFullscreen) return child;
@@ -1287,7 +1932,7 @@ class _PlayerHud extends StatelessWidget {
       valueListenable: controller,
       builder: (context, value, _) {
         final duration = value.duration;
-        final position = value.position;
+        final position = sliderDragPos ?? value.position;
         final maxMs = duration.inMilliseconds > 0
             ? duration.inMilliseconds.toDouble()
             : 1.0;
@@ -1318,13 +1963,6 @@ class _PlayerHud extends StatelessWidget {
                 )
               else
                 const Spacer(),
-              if (isFullscreen)
-                IconButton(
-                  tooltip: '锁定屏幕手势',
-                  color: Colors.white,
-                  icon: const Icon(Icons.lock_open_rounded, size: 20),
-                  onPressed: onToggleLock,
-                ),
             ],
           ),
         );
@@ -1344,11 +1982,15 @@ class _PlayerHud extends StatelessWidget {
             child: Slider(
               value: currentMs,
               max: maxMs,
-              onChangeStart: (_) => onUserInteraction(),
-              onChanged: (ms) {
-                core.seekTo(Duration(milliseconds: ms.round()));
+              onChangeStart: (ms) {
+                onSliderDragStart(Duration(milliseconds: ms.round()));
               },
-              onChangeEnd: (_) => onUserInteraction(),
+              onChanged: (ms) {
+                onSliderDragChanged(Duration(milliseconds: ms.round()));
+              },
+              onChangeEnd: (ms) {
+                onSliderDragEnd(Duration(milliseconds: ms.round()));
+              },
             ),
           ),
         );
@@ -1437,6 +2079,8 @@ class _PlayerHud extends StatelessWidget {
           ),
         );
 
+        // 注意：绝不要在这里设置 Container.color，否则空白 Spacer() 区域会拦截指针，
+        // 必须仅使用 decoration 渐变保持中间手势区域透传给 BilibiliPlayerGestureSurface。
         return Container(
           decoration: const BoxDecoration(
             gradient: LinearGradient(

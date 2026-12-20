@@ -1,10 +1,13 @@
 package com.iwaraflow.iwara_flow
 
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -46,6 +49,68 @@ class MainActivity : FlutterActivity() {
                 }
             } catch (e: Exception) {
                 result.error("updater", e.message, null)
+            }
+        }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger,
+            "com.iwaraflow.iwara_flow/player_device").setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "getBrightness" -> {
+                        val current = window.attributes.screenBrightness
+                        if (current >= 0f) {
+                            result.success(current.toDouble().coerceIn(0.01, 1.0))
+                        } else {
+                            val sys = Settings.System.getInt(
+                                contentResolver,
+                                Settings.System.SCREEN_BRIGHTNESS,
+                                128
+                            )
+                            val resId = resources.getIdentifier(
+                                "config_screenBrightnessSettingMaximum",
+                                "integer",
+                                "android"
+                            )
+                            val rawMax = if (resId > 0) {
+                                resources.getInteger(resId).coerceAtLeast(1)
+                            } else {
+                                255
+                            }
+                            val effectiveMax = if (sys > rawMax && sys <= 4095) 4095 else rawMax
+                            result.success((sys.toDouble() / effectiveMax.toDouble()).coerceIn(0.01, 1.0))
+                        }
+                    }
+                    "setBrightness" -> {
+                        val value = (call.argument<Number>("value")?.toFloat() ?: 0.5f).coerceIn(0.01f, 1.0f)
+                        val attrs = window.attributes
+                        attrs.screenBrightness = value
+                        window.attributes = attrs
+                        result.success(true)
+                    }
+                    "resetBrightness" -> {
+                        val attrs = window.attributes
+                        attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                        window.attributes = attrs
+                        result.success(true)
+                    }
+                    "getVolume" -> {
+                        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                        val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        result.success((cur.toDouble() / max.toDouble()).coerceIn(0.0, 1.0))
+                    }
+                    "setVolume" -> {
+                        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                        val level = (call.argument<Number>("value")?.toDouble() ?: 0.5).coerceIn(0.0, 1.0)
+                        val target = Math.round(level * max).toInt().coerceIn(0, max)
+                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                result.error("player_device", e.message, null)
             }
         }
     }

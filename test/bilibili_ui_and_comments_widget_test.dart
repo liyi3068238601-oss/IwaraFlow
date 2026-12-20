@@ -1319,7 +1319,7 @@ void main() {
 
   group('BilibiliPlayerGestureLogic & TimelineFilter.exactRange', () {
     test(
-      'drag classification, fullscreen edge guard, seek cancel and slide speeds match Bilibili rules',
+      'drag classification, edge guards, seek cancel, boost speeds and pan clamp match Bilibili rules',
       () {
         expect(
           BilibiliPlayerGestureLogic.resolveSingleFingerDragMode(
@@ -1343,6 +1343,30 @@ void main() {
           ),
           PlayerDragMode.seek,
         );
+        // 左右边缘 20px 内保护系统侧滑返回手势
+        expect(
+          BilibiliPlayerGestureLogic.resolveSingleFingerDragMode(
+            delta: const Offset(16, 0),
+            startX: 10,
+            startY: 100,
+            width: 400,
+            height: 240,
+            isFullscreen: false,
+          ),
+          PlayerDragMode.none,
+        );
+        expect(
+          BilibiliPlayerGestureLogic.resolveSingleFingerDragMode(
+            delta: const Offset(-16, 0),
+            startX: 390,
+            startY: 100,
+            width: 400,
+            height: 240,
+            isFullscreen: true,
+          ),
+          PlayerDragMode.none,
+        );
+        // 非全屏（竖屏半屏）纵向滑动不劫持亮度/音量
         expect(
           BilibiliPlayerGestureLogic.resolveSingleFingerDragMode(
             delta: const Offset(2, 18),
@@ -1352,7 +1376,7 @@ void main() {
             height: 240,
             isFullscreen: false,
           ),
-          PlayerDragMode.brightness,
+          PlayerDragMode.none,
         );
         expect(
           BilibiliPlayerGestureLogic.resolveSingleFingerDragMode(
@@ -1363,13 +1387,48 @@ void main() {
             height: 240,
             isFullscreen: false,
           ),
+          PlayerDragMode.none,
+        );
+        // 全屏状态下左侧亮度、右侧音量
+        expect(
+          BilibiliPlayerGestureLogic.resolveSingleFingerDragMode(
+            delta: const Offset(2, 18),
+            startX: 90,
+            startY: 100,
+            width: 400,
+            height: 240,
+            isFullscreen: true,
+          ),
+          PlayerDragMode.brightness,
+        );
+        expect(
+          BilibiliPlayerGestureLogic.resolveSingleFingerDragMode(
+            delta: const Offset(2, -18),
+            startX: 300,
+            startY: 100,
+            width: 400,
+            height: 240,
+            isFullscreen: true,
+          ),
           PlayerDragMode.volume,
         );
+        // 全屏上下 24px 边缘保护系统状态栏与底部指示条
         expect(
           BilibiliPlayerGestureLogic.resolveSingleFingerDragMode(
             delta: const Offset(0, 20),
             startX: 120,
             startY: 10,
+            width: 400,
+            height: 240,
+            isFullscreen: true,
+          ),
+          PlayerDragMode.none,
+        );
+        expect(
+          BilibiliPlayerGestureLogic.resolveSingleFingerDragMode(
+            delta: const Offset(0, -20),
+            startX: 300,
+            startY: 230,
             width: 400,
             height: 240,
             isFullscreen: true,
@@ -1384,6 +1443,15 @@ void main() {
           width: 400,
         );
         expect(shortTarget, const Duration(seconds: 50));
+
+        // 长视频横向拖动全屏跨度上限 90s（响应更跟手）
+        final longTarget = BilibiliPlayerGestureLogic.computeSeekTarget(
+          startPosition: const Duration(seconds: 30),
+          totalDuration: const Duration(seconds: 600),
+          dx: 200,
+          width: 400,
+        );
+        expect(longTarget, const Duration(seconds: 75));
 
         final clampedTarget = BilibiliPlayerGestureLogic.computeSeekTarget(
           startPosition: const Duration(seconds: 10),
@@ -1412,9 +1480,25 @@ void main() {
           isTrue,
         );
 
+        expect(BilibiliPlayerGestureLogic.computeLongPressInitialSpeed(1.0), 2.0);
+        expect(BilibiliPlayerGestureLogic.computeLongPressInitialSpeed(2.0), 3.0);
         expect(BilibiliPlayerGestureLogic.resolveLongPressBoostSpeed(-60), 1.5);
         expect(BilibiliPlayerGestureLogic.resolveLongPressBoostSpeed(0), 2.0);
         expect(BilibiliPlayerGestureLogic.resolveLongPressBoostSpeed(60), 3.0);
+        expect(
+          BilibiliPlayerGestureLogic.resolveLongPressBoostSpeed(
+            -60,
+            baseBoost: 3.0,
+          ),
+          2.0,
+        );
+        expect(
+          BilibiliPlayerGestureLogic.resolveLongPressBoostSpeed(
+            0,
+            baseBoost: 3.0,
+          ),
+          3.0,
+        );
 
         expect(
           BilibiliPlayerGestureLogic.computePinchScale(
@@ -1430,6 +1514,199 @@ void main() {
           ),
           1.0,
         );
+        expect(
+          BilibiliPlayerGestureLogic.clampPanOffset(
+            offset: const Offset(999, -999),
+            scale: 1.0,
+            viewport: const Size(400, 200),
+          ),
+          Offset.zero,
+        );
+        expect(
+          BilibiliPlayerGestureLogic.clampPanOffset(
+            offset: const Offset(999, -999),
+            scale: 2.0,
+            viewport: const Size(400, 200),
+          ),
+          const Offset(200, -100),
+        );
+      },
+    );
+
+    testWidgets(
+      'BilibiliPlayerGestureSurface handles tap, double tap, lock, seek, portrait/fullscreen vertical drag, long press and pinch',
+      (WidgetTester tester) async {
+        final events = <String>[];
+        double? lastSeekDx;
+        double? lastSeekStartY;
+        double? lastSeekCurrentY;
+        double? lastBoostDx;
+        double? lastPinchRatio;
+
+        Future<void> pumpSurface({
+          required bool isFullscreen,
+          required bool isLocked,
+          Size size = const Size(400, 240),
+        }) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: size.width,
+                    height: size.height,
+                    child: BilibiliPlayerGestureSurface(
+                      isFullscreen: isFullscreen,
+                      isLocked: isLocked,
+                      viewportSize: size,
+                      onSingleTap: () => events.add('singleTap'),
+                      onDoubleTap: () => events.add('doubleTap'),
+                      onLongPressStart: () {
+                        events.add('longPressStart');
+                        return true;
+                      },
+                      onLongPressMove: (dx) {
+                        lastBoostDx = dx;
+                        events.add('longPressMove');
+                      },
+                      onLongPressEnd: () => events.add('longPressEnd'),
+                      onSeekStart: () {
+                        events.add('seekStart');
+                        return true;
+                      },
+                      onSeekUpdate: (dx, startY, currentY) {
+                        lastSeekDx = dx;
+                        lastSeekStartY = startY;
+                        lastSeekCurrentY = currentY;
+                        events.add('seekUpdate');
+                      },
+                      onSeekEnd: () => events.add('seekEnd'),
+                      onSeekCancel: () => events.add('seekCancel'),
+                      onBrightnessStart: () => events.add('brightnessStart'),
+                      onBrightnessUpdate: (_) => events.add('brightnessUpdate'),
+                      onVolumeStart: () => events.add('volumeStart'),
+                      onVolumeUpdate: (_) => events.add('volumeUpdate'),
+                      onVerticalDragEnd: () => events.add('verticalEnd'),
+                      onPinchStart: () => events.add('pinchStart'),
+                      onPinchUpdate: (ratio, _) {
+                        lastPinchRatio = ratio;
+                        events.add('pinchUpdate');
+                      },
+                      onPinchEnd: () => events.add('pinchEnd'),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        // 1. 单击延迟 240ms，双击不触发单击，锁屏单击 0ms 响应且屏蔽其它手势
+        await pumpSurface(isFullscreen: false, isLocked: false);
+        await tester.tapAt(const Offset(200, 120));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(events, isEmpty);
+        await tester.pump(const Duration(milliseconds: 160));
+        expect(events, <String>['singleTap']);
+
+        events.clear();
+        await tester.tapAt(const Offset(200, 120));
+        await tester.pump(const Duration(milliseconds: 120));
+        await tester.tapAt(const Offset(208, 122));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(events, <String>['doubleTap']);
+
+        events.clear();
+        await pumpSurface(isFullscreen: true, isLocked: true);
+        await tester.tapAt(const Offset(200, 120));
+        await tester.pump();
+        expect(events, <String>['singleTap']);
+        events.clear();
+        final lockedDrag = await tester.startGesture(const Offset(200, 120));
+        await lockedDrag.moveBy(const Offset(60, 0));
+        await tester.pump(const Duration(milliseconds: 400));
+        await lockedDrag.up();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(events, isEmpty);
+
+        // 2. 横向拖动超过 10px 立即进入 seek（无 46px 死区），左边缘被拦截，支持上滑取消坐标透传
+        events.clear();
+        await pumpSurface(isFullscreen: false, isLocked: false);
+        final shortSeek = await tester.startGesture(const Offset(100, 120));
+        await shortSeek.moveBy(const Offset(14, 0));
+        expect(events.first, 'seekStart');
+        expect(events, contains('seekUpdate'));
+        expect(lastSeekDx, 14);
+        await shortSeek.moveBy(const Offset(40, -64));
+        expect(lastSeekStartY, 120);
+        expect(lastSeekCurrentY, 56);
+        await shortSeek.up();
+        expect(events.last, 'seekEnd');
+
+        events.clear();
+        final edgeSeek = await tester.startGesture(const Offset(8, 120));
+        await edgeSeek.moveBy(const Offset(40, 0));
+        await edgeSeek.up();
+        expect(events, isEmpty);
+
+        // 3. 半屏纵向滑动不触发亮度/音量；全屏左侧亮度/右侧音量，避让上下 24px 边缘
+        events.clear();
+        final portraitVert = await tester.startGesture(const Offset(80, 120));
+        await portraitVert.moveBy(const Offset(0, -40));
+        await portraitVert.up();
+        expect(events, isEmpty);
+
+        await pumpSurface(isFullscreen: true, isLocked: false);
+        final fsBrightness = await tester.startGesture(const Offset(80, 120));
+        await fsBrightness.moveBy(const Offset(0, -40));
+        await fsBrightness.up();
+        expect(events, contains('brightnessStart'));
+        expect(events, contains('brightnessUpdate'));
+        expect(events.last, 'verticalEnd');
+
+        events.clear();
+        final fsVolume = await tester.startGesture(const Offset(320, 120));
+        await fsVolume.moveBy(const Offset(0, -40));
+        await fsVolume.up();
+        expect(events, contains('volumeStart'));
+        expect(events, contains('volumeUpdate'));
+        expect(events.last, 'verticalEnd');
+
+        events.clear();
+        final fsTopEdge = await tester.startGesture(const Offset(80, 10));
+        await fsTopEdge.moveBy(const Offset(0, 40));
+        await fsTopEdge.up();
+        expect(events, isEmpty);
+
+        // 4. 长按 350ms 触发倍速并支持左右滑调速
+        events.clear();
+        final lp = await tester.startGesture(const Offset(200, 120));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(events, isEmpty);
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(events, <String>['longPressStart']);
+        await lp.moveBy(const Offset(70, 0));
+        expect(lastBoostDx, 70);
+        expect(events, contains('longPressMove'));
+        await lp.up();
+        expect(events.last, 'longPressEnd');
+
+        // 5. 全屏双指捏合触发 pinch 且中断待定单指手势
+        events.clear();
+        final p1 = await tester.startGesture(const Offset(150, 120), pointer: 10);
+        await tester.pump(const Duration(milliseconds: 120));
+        final p2 = await tester.startGesture(const Offset(250, 120), pointer: 11);
+        expect(events, contains('pinchStart'));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(events, isNot(contains('longPressStart')));
+        await p2.moveBy(const Offset(50, 0));
+        expect(events, contains('pinchUpdate'));
+        expect(lastPinchRatio, closeTo(1.5, 0.01));
+        await p1.up();
+        expect(events, isNot(contains('pinchEnd')));
+        await p2.up();
+        expect(events.last, 'pinchEnd');
       },
     );
 
