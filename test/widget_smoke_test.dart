@@ -244,7 +244,7 @@ void main() {
       handler.resolve(Response(
         requestOptions: request,
         statusCode: 200,
-        data: {'tag_name': 'v1.0.1', 'body': '更新说明'},
+        data: {'tag_name': 'v9.9.9', 'body': '更新说明'},
       ));
     }));
     await tester.pumpWidget(
