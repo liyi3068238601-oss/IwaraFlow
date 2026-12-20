@@ -1318,20 +1318,6 @@ class _PlayerHud extends StatelessWidget {
                 )
               else
                 const Spacer(),
-              if (!isFullscreen) ...<Widget>[
-                _HudPillButton(
-                  label: '${core.speed}x',
-                  onTap: onOpenSpeed,
-                ),
-                if (!core.isLocal && core.sources.isNotEmpty) ...<Widget>[
-                  const SizedBox(width: 6),
-                  _HudPillButton(
-                    label: core.currentSource?.name ?? '画质',
-                    onTap: onOpenQuality,
-                  ),
-                ],
-                const SizedBox(width: 4),
-              ],
               if (isFullscreen)
                 IconButton(
                   tooltip: '锁定屏幕手势',
@@ -1343,121 +1329,113 @@ class _PlayerHud extends StatelessWidget {
           ),
         );
 
-        final sliderWidget = SliderTheme(
-          data: SliderTheme.of(context).copyWith(
-            trackHeight: isFullscreen ? 3 : 2.5,
-            thumbShape: RoundSliderThumbShape(
-              enabledThumbRadius: isFullscreen ? 6 : 5,
+        final sliderWidget = SizedBox(
+          height: isFullscreen ? 26 : 20,
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: isFullscreen ? 3 : 2.5,
+              thumbShape: RoundSliderThumbShape(
+                enabledThumbRadius: isFullscreen ? 6 : 5,
+              ),
+              overlayShape: RoundSliderOverlayShape(
+                overlayRadius: isFullscreen ? 12 : 10,
+              ),
             ),
-            overlayShape: RoundSliderOverlayShape(
-              overlayRadius: isFullscreen ? 12 : 10,
+            child: Slider(
+              value: currentMs,
+              max: maxMs,
+              onChangeStart: (_) => onUserInteraction(),
+              onChanged: (ms) {
+                core.seekTo(Duration(milliseconds: ms.round()));
+              },
+              onChangeEnd: (_) => onUserInteraction(),
             ),
-          ),
-          child: Slider(
-            value: currentMs,
-            max: maxMs,
-            onChangeStart: (_) => onUserInteraction(),
-            onChanged: (ms) {
-              core.seekTo(Duration(milliseconds: ms.round()));
-            },
-            onChangeEnd: (_) => onUserInteraction(),
           ),
         );
 
-        final bottomBar = isFullscreen
-            ? Padding(
-                padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    sliderWidget,
-                    Row(
-                      children: <Widget>[
-                        IconButton(
-                          color: Colors.white,
-                          icon: Icon(
-                            value.isPlaying
-                                ? Icons.pause_rounded
-                                : Icons.play_arrow_rounded,
-                          ),
-                          onPressed: onTogglePlay,
-                        ),
-                        Text(
-                          '${FormatUtils.formatDuration(position)} / '
-                          '${FormatUtils.formatDuration(duration)}',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
-                            fontFeatures: <FontFeature>[
-                              FontFeature.tabularFigures(),
-                            ],
-                          ),
-                        ),
-                        const Spacer(),
-                        TextButton(
-                          onPressed: onOpenSpeed,
-                          child: Text(
-                            '${core.speed}x',
-                            style: const TextStyle(color: Colors.white),
-                          ),
-                        ),
-                        if (!core.isLocal && core.sources.isNotEmpty)
-                          TextButton(
-                            onPressed: onOpenQuality,
-                            child: Text(
-                              core.currentSource?.name ?? '画质',
-                              style: const TextStyle(color: Colors.white),
-                            ),
-                          ),
-                        IconButton(
-                          color: Colors.white,
-                          icon: const Icon(Icons.fullscreen_exit_rounded),
-                          onPressed: onToggleFullscreen,
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              )
-            : Padding(
-                padding: const EdgeInsets.fromLTRB(2, 0, 2, 2),
+        final buttonStyle = isFullscreen
+            ? TextButton.styleFrom(foregroundColor: Colors.white)
+            : TextButton.styleFrom(
+                foregroundColor: Colors.white,
+                minimumSize: const Size(0, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              );
+        final iconConstraints = BoxConstraints(
+          minWidth: isFullscreen ? 42 : 34,
+          minHeight: isFullscreen ? 40 : 34,
+        );
+
+        final bottomBar = Padding(
+          padding: EdgeInsets.fromLTRB(8, 0, 8, isFullscreen ? 6 : 2),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              sliderWidget,
+              SizedBox(
+                height: isFullscreen ? 40 : 34,
                 child: Row(
                   children: <Widget>[
                     IconButton(
-                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: iconConstraints,
+                      iconSize: isFullscreen ? 24 : 21,
                       color: Colors.white,
                       icon: Icon(
                         value.isPlaying
                             ? Icons.pause_rounded
                             : Icons.play_arrow_rounded,
-                        size: 22,
                       ),
                       onPressed: onTogglePlay,
                     ),
-                    Expanded(child: sliderWidget),
-                    Padding(
-                      padding: const EdgeInsets.only(left: 2),
-                      child: Text(
-                        '${FormatUtils.formatDuration(position)}/'
-                        '${FormatUtils.formatDuration(duration)}',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11,
-                          fontFeatures: <FontFeature>[
-                            FontFeature.tabularFigures(),
-                          ],
-                        ),
+                    const SizedBox(width: 2),
+                    Text(
+                      '${FormatUtils.formatDuration(position)} / '
+                      '${FormatUtils.formatDuration(duration)}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontFeatures: <FontFeature>[
+                          FontFeature.tabularFigures(),
+                        ],
                       ),
                     ),
+                    const Spacer(),
+                    TextButton(
+                      style: buttonStyle,
+                      onPressed: onOpenSpeed,
+                      child: Text(
+                        '${core.speed}x',
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                    ),
+                    if (!core.isLocal && core.sources.isNotEmpty)
+                      TextButton(
+                        style: buttonStyle,
+                        onPressed: onOpenQuality,
+                        child: Text(
+                          core.currentSource?.name ?? '画质',
+                          style: const TextStyle(color: Colors.white),
+                        ),
+                      ),
                     IconButton(
-                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: iconConstraints,
+                      iconSize: isFullscreen ? 24 : 21,
                       color: Colors.white,
-                      icon: const Icon(Icons.fullscreen_rounded, size: 22),
+                      icon: Icon(
+                        isFullscreen
+                            ? Icons.fullscreen_exit_rounded
+                            : Icons.fullscreen_rounded,
+                      ),
                       onPressed: onToggleFullscreen,
                     ),
                   ],
                 ),
-              );
+              ),
+            ],
+          ),
+        );
 
         return Container(
           decoration: const BoxDecoration(
@@ -1482,39 +1460,6 @@ class _PlayerHud extends StatelessWidget {
           ),
         );
       },
-    );
-  }
-}
-
-class _HudPillButton extends StatelessWidget {
-  const _HudPillButton({required this.label, required this.onTap});
-
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: const Color(0x66000000),
-      shape: const StadiumBorder(
-        side: BorderSide(color: Color(0x44FFFFFF), width: 0.7),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
-          child: Text(
-            label,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              height: 1.15,
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
