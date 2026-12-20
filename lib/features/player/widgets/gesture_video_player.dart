@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:iwara_flow/core/utils/format_utils.dart';
@@ -1355,8 +1356,10 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
               ),
 
               if (_core.isInitializing)
-                const Center(
-                  child: CircularProgressIndicator(color: Colors.white),
+                const IgnorePointer(
+                  child: Center(
+                    child: CircularProgressIndicator(color: Colors.white),
+                  ),
                 ),
 
               if (_core.error != null)
@@ -1407,64 +1410,74 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
                   top: 16,
                   left: 0,
                   right: 0,
-                  child: Center(
-                    child: _LongPressBoostPill(
-                      activeSpeed: _boostSpeed,
-                      baseBoostSpeed: _baseBoostSpeed,
-                      accentColor: theme.colorScheme.primary,
+                  child: IgnorePointer(
+                    child: Center(
+                      child: _LongPressBoostPill(
+                        activeSpeed: _boostSpeed,
+                        baseBoostSpeed: _baseBoostSpeed,
+                        accentColor: theme.colorScheme.primary,
+                      ),
                     ),
                   ),
                 ),
 
-              // 进度拖拽 / Slider 拖动预览提示
+              // 进度拖拽 / Slider 拖动预览提示（全部透传点击，避免遮挡双击/单击）
               if (showSeekOverlay)
-                Center(
-                  child: _seekCancelled
-                      ? const _FloatingPill(
-                          icon: Icons.close_rounded,
-                          text: '松手取消进度调整',
-                          backgroundColor: Color(0xD9B91C1C),
-                        )
-                      : _SeekPreviewPill(
-                          target: _seekDragTargetPos!,
-                          start: _seekDragStartPos,
-                          duration: ctrl.value.duration,
-                          accentColor: theme.colorScheme.primary,
-                          showCancelHint: true,
-                        ),
+                IgnorePointer(
+                  child: Center(
+                    child: _seekCancelled
+                        ? const _FloatingPill(
+                            icon: Icons.close_rounded,
+                            text: '松手取消进度调整',
+                            backgroundColor: Color(0xD9B91C1C),
+                          )
+                        : _SeekPreviewPill(
+                            target: _seekDragTargetPos!,
+                            start: _seekDragStartPos,
+                            duration: ctrl.value.duration,
+                            accentColor: theme.colorScheme.primary,
+                            showCancelHint: true,
+                          ),
+                  ),
                 )
               else if (showSliderPreview)
-                Center(
-                  child: _SeekPreviewPill(
-                    target: _sliderDragPos!,
-                    start: _sliderDragStartPos ?? ctrl.value.position,
-                    duration: ctrl.value.duration,
-                    accentColor: theme.colorScheme.primary,
-                    showCancelHint: false,
+                IgnorePointer(
+                  child: Center(
+                    child: _SeekPreviewPill(
+                      target: _sliderDragPos!,
+                      start: _sliderDragStartPos ?? ctrl.value.position,
+                      duration: ctrl.value.duration,
+                      accentColor: theme.colorScheme.primary,
+                      showCancelHint: false,
+                    ),
                   ),
                 )
               else if (showBarOverlay)
-                Center(
-                  child: _LevelBarPill(
-                    icon: _activeOverlayDragMode == PlayerDragMode.brightness
-                        ? Icons.brightness_6_rounded
-                        : (_core.volume <= 0.01
-                              ? Icons.volume_off_rounded
-                              : Icons.volume_up_rounded),
-                    value: _activeOverlayDragMode == PlayerDragMode.brightness
-                        ? _core.brightness
-                        : _core.volume,
-                    label: _activeOverlayDragMode == PlayerDragMode.brightness
-                        ? '${(_core.brightness * 100).round()}%'
-                        : '${(_core.volume * 100).round()}%',
-                    accentColor: theme.colorScheme.primary,
+                IgnorePointer(
+                  child: Center(
+                    child: _LevelBarPill(
+                      icon: _activeOverlayDragMode == PlayerDragMode.brightness
+                          ? Icons.brightness_6_rounded
+                          : (_core.volume <= 0.01
+                                ? Icons.volume_off_rounded
+                                : Icons.volume_up_rounded),
+                      value: _activeOverlayDragMode == PlayerDragMode.brightness
+                          ? _core.brightness
+                          : _core.volume,
+                      label: _activeOverlayDragMode == PlayerDragMode.brightness
+                          ? '${(_core.brightness * 100).round()}%'
+                          : '${(_core.volume * 100).round()}%',
+                      accentColor: theme.colorScheme.primary,
+                    ),
                   ),
                 )
               else if (_transientHint != null && !_isLongPressBoosting)
-                Center(
-                  child: _FloatingPill(
-                    icon: _transientIcon,
-                    text: _transientHint!,
+                IgnorePointer(
+                  child: Center(
+                    child: _FloatingPill(
+                      icon: _transientIcon,
+                      text: _transientHint!,
+                    ),
                   ),
                 ),
 
@@ -1532,9 +1545,13 @@ class _GestureVideoPlayerState extends State<GestureVideoPlayer> {
                   child: AnimatedOpacity(
                     opacity: hudVisible ? 1 : 0,
                     duration: const Duration(milliseconds: 180),
-                    child: _PlayerHud(
-                      core: _core,
-                      controller: ctrl,
+                    child: BilibiliPlayerHud(
+                      valueListenable: ctrl,
+                      title: _core.title,
+                      speed: _core.speed,
+                      qualityLabel: _core.currentSource?.name ?? '画质',
+                      showQualityButton:
+                          !_core.isLocal && _core.sources.isNotEmpty,
                       isFullscreen: widget.isFullscreen,
                       sliderDragPos: _sliderDragPos,
                       onBack: widget.onBack,
@@ -1892,10 +1909,14 @@ class _LevelBarPill extends StatelessWidget {
   }
 }
 
-class _PlayerHud extends StatelessWidget {
-  const _PlayerHud({
-    required this.core,
-    required this.controller,
+class BilibiliPlayerHud extends StatelessWidget {
+  const BilibiliPlayerHud({
+    super.key,
+    required this.valueListenable,
+    required this.title,
+    required this.speed,
+    this.qualityLabel,
+    this.showQualityButton = false,
     required this.isFullscreen,
     this.sliderDragPos,
     this.onBack,
@@ -1908,8 +1929,11 @@ class _PlayerHud extends StatelessWidget {
     required this.onSliderDragEnd,
   });
 
-  final _PlayerCore core;
-  final VideoPlayerController controller;
+  final ValueListenable<VideoPlayerValue> valueListenable;
+  final String title;
+  final double speed;
+  final String? qualityLabel;
+  final bool showQualityButton;
   final bool isFullscreen;
   final Duration? sliderDragPos;
   final VoidCallback? onBack;
@@ -1929,7 +1953,7 @@ class _PlayerHud extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<VideoPlayerValue>(
-      valueListenable: controller,
+      valueListenable: valueListenable,
       builder: (context, value, _) {
         final duration = value.duration;
         final position = sliderDragPos ?? value.position;
@@ -1952,7 +1976,7 @@ class _PlayerHud extends StatelessWidget {
               if (isFullscreen)
                 Expanded(
                   child: Text(
-                    core.title,
+                    title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -2031,32 +2055,35 @@ class _PlayerHud extends StatelessWidget {
                       onPressed: onTogglePlay,
                     ),
                     const SizedBox(width: 2),
-                    Text(
-                      '${FormatUtils.formatDuration(position)} / '
-                      '${FormatUtils.formatDuration(duration)}',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontFeatures: <FontFeature>[
-                          FontFeature.tabularFigures(),
-                        ],
+                    Expanded(
+                      child: Text(
+                        '${FormatUtils.formatDuration(position)} / '
+                        '${FormatUtils.formatDuration(duration)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontFeatures: <FontFeature>[
+                            FontFeature.tabularFigures(),
+                          ],
+                        ),
                       ),
                     ),
-                    const Spacer(),
                     TextButton(
                       style: buttonStyle,
                       onPressed: onOpenSpeed,
                       child: Text(
-                        '${core.speed}x',
+                        '${speed}x',
                         style: const TextStyle(color: Colors.white),
                       ),
                     ),
-                    if (!core.isLocal && core.sources.isNotEmpty)
+                    if (showQualityButton)
                       TextButton(
                         style: buttonStyle,
                         onPressed: onOpenQuality,
                         child: Text(
-                          core.currentSource?.name ?? '画质',
+                          qualityLabel ?? '画质',
                           style: const TextStyle(color: Colors.white),
                         ),
                       ),
@@ -2079,29 +2106,40 @@ class _PlayerHud extends StatelessWidget {
           ),
         );
 
-        // 注意：绝不要在这里设置 Container.color，否则空白 Spacer() 区域会拦截指针，
-        // 必须仅使用 decoration 渐变保持中间手势区域透传给 BilibiliPlayerGestureSurface。
-        return Container(
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: <Color>[
-                Color(0xAA000000),
-                Colors.transparent,
-                Colors.transparent,
-                Color(0xCC000000),
-              ],
-              stops: <double>[0.0, 0.28, 0.65, 1.0],
+        return Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            // 纯视觉渐变背景，绝不拦截任何点击或滑动手势。
+            const IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: <Color>[
+                      Color(0xAA000000),
+                      Colors.transparent,
+                      Colors.transparent,
+                      Color(0xCC000000),
+                    ],
+                    stops: <double>[0.0, 0.28, 0.65, 1.0],
+                  ),
+                ),
+              ),
             ),
-          ),
-          child: Column(
-            children: <Widget>[
-              _wrapSafeArea(topBar, top: true, bottom: false),
-              const Spacer(),
-              _wrapSafeArea(bottomBar, top: false, bottom: true),
-            ],
-          ),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: _wrapSafeArea(topBar, top: true, bottom: false),
+            ),
+            Positioned(
+              bottom: 0,
+              left: 0,
+              right: 0,
+              child: _wrapSafeArea(bottomBar, top: false, bottom: true),
+            ),
+          ],
         );
       },
     );

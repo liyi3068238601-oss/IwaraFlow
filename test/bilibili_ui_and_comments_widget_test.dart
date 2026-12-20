@@ -37,6 +37,7 @@ import 'package:iwara_flow/features/images/image_gallery_page.dart';
 import 'package:iwara_flow/features/images/image_detail_page.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video_player/video_player.dart';
 
 class _MemDownloadStore implements DownloadTaskStore {
   @override
@@ -1707,6 +1708,179 @@ void main() {
         expect(events, isNot(contains('pinchEnd')));
         await p2.up();
         expect(events.last, 'pinchEnd');
+      },
+    );
+
+    testWidgets(
+      'open BilibiliPlayerHud and floating hint do not block single tap, double tap, or seek drag',
+      (WidgetTester tester) async {
+        final playerValue = ValueNotifier<VideoPlayerValue>(
+          VideoPlayerValue(
+            duration: const Duration(minutes: 4),
+            position: const Duration(seconds: 59),
+            isInitialized: true,
+            isPlaying: false,
+          ),
+        );
+        addTearDown(playerValue.dispose);
+
+        var showControls = true;
+        var singleTapCount = 0;
+        var doubleTapCount = 0;
+        var togglePlayButtonCount = 0;
+        var seekStartCount = 0;
+        var seekUpdateCount = 0;
+        var seekEndCount = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 400,
+                  height: 225,
+                  child: StatefulBuilder(
+                    builder: (context, setState) {
+                      return Stack(
+                        fit: StackFit.expand,
+                        children: <Widget>[
+                          Positioned.fill(
+                            child: BilibiliPlayerGestureSurface(
+                              isFullscreen: false,
+                              isLocked: false,
+                              viewportSize: const Size(400, 225),
+                              onSingleTap: () {
+                                singleTapCount++;
+                                setState(() => showControls = !showControls);
+                              },
+                              onDoubleTap: () {
+                                doubleTapCount++;
+                                final nextPlaying =
+                                    !playerValue.value.isPlaying;
+                                playerValue.value = playerValue.value.copyWith(
+                                  isPlaying: nextPlaying,
+                                );
+                                setState(() => showControls = !nextPlaying);
+                              },
+                              onLongPressStart: () => false,
+                              onLongPressMove: (_) {},
+                              onLongPressEnd: () {},
+                              onSeekStart: () {
+                                seekStartCount++;
+                                return true;
+                              },
+                              onSeekUpdate: (_, _, _) {
+                                seekUpdateCount++;
+                              },
+                              onSeekEnd: () {
+                                seekEndCount++;
+                              },
+                              onSeekCancel: () {},
+                              onBrightnessStart: () {},
+                              onBrightnessUpdate: (_) {},
+                              onVolumeStart: () {},
+                              onVolumeUpdate: (_) {},
+                              onVerticalDragEnd: () {},
+                              onPinchStart: () {},
+                              onPinchUpdate: (_, _) {},
+                              onPinchEnd: () {},
+                            ),
+                          ),
+                          // 模拟中心瞬时提示浮层（已包裹 IgnorePointer）
+                          const IgnorePointer(
+                            child: Center(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: Colors.black87,
+                                ),
+                                child: Padding(
+                                  padding: EdgeInsets.all(12),
+                                  child: Text('已暂停'),
+                                ),
+                              ),
+                            ),
+                          ),
+                          IgnorePointer(
+                            ignoring: !showControls,
+                            child: BilibiliPlayerHud(
+                              valueListenable: playerValue,
+                              title: 'Demo',
+                              speed: 1.0,
+                              qualityLabel: 'Source',
+                              showQualityButton: true,
+                              isFullscreen: false,
+                              onBack: () {},
+                              onTogglePlay: () {
+                                togglePlayButtonCount++;
+                                playerValue.value = playerValue.value.copyWith(
+                                  isPlaying: !playerValue.value.isPlaying,
+                                );
+                              },
+                              onToggleFullscreen: () {},
+                              onOpenQuality: () {},
+                              onOpenSpeed: () {},
+                              onSliderDragStart: (_) {},
+                              onSliderDragChanged: (_) {},
+                              onSliderDragEnd: (_) {},
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // 1. HUD 显示且暂停时，单击视频中心应隐藏 HUD
+        expect(showControls, isTrue);
+        await tester.tapAt(const Offset(200, 112));
+        await tester.pump(const Duration(milliseconds: 260));
+        expect(singleTapCount, 1);
+        expect(showControls, isFalse);
+
+        // 2. HUD 隐藏时，单击视频中心应重新呼出 HUD
+        await tester.tapAt(const Offset(200, 112));
+        await tester.pump(const Duration(milliseconds: 260));
+        expect(singleTapCount, 2);
+        expect(showControls, isTrue);
+
+        // 3. HUD 显示时，双击视频中心应切换为播放且不额外计入单击
+        await tester.tapAt(const Offset(200, 112));
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tapAt(const Offset(202, 112));
+        await tester.pump(const Duration(milliseconds: 260));
+        expect(doubleTapCount, 1);
+        expect(singleTapCount, 2);
+        expect(playerValue.value.isPlaying, isTrue);
+        expect(showControls, isFalse);
+
+        // 4. HUD 隐藏时，双击视频中心应切回暂停并呼出 HUD
+        await tester.tapAt(const Offset(200, 112));
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tapAt(const Offset(202, 112));
+        await tester.pump(const Duration(milliseconds: 260));
+        expect(doubleTapCount, 2);
+        expect(singleTapCount, 2);
+        expect(playerValue.value.isPlaying, isFalse);
+        expect(showControls, isTrue);
+
+        // 5. HUD 显示时点击底栏播放按钮应触发按钮回调而不触发画面单击
+        await tester.tap(find.byIcon(Icons.play_arrow_rounded));
+        await tester.pump(const Duration(milliseconds: 260));
+        expect(togglePlayButtonCount, 1);
+        expect(singleTapCount, 2);
+
+        // 6. HUD 显示时横向拖动中心区域仍可透传触发 seek
+        final seekDrag = await tester.startGesture(const Offset(140, 112));
+        await seekDrag.moveTo(const Offset(220, 112));
+        await seekDrag.up();
+        expect(seekStartCount, 1);
+        expect(seekUpdateCount, greaterThan(0));
+        expect(seekEndCount, 1);
       },
     );
 
