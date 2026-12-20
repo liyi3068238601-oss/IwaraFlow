@@ -60,7 +60,7 @@ flutter build apk --release --split-per-abi --dart-define=cronetHttpNoPlay=true
 
 自动发布可执行 `git tag vX.Y.Z && git push origin vX.Y.Z`（替换实际版本，PowerShell 5.1 分两行执行）。Actions 检查代码、测试、构建通用 APK 并发布校验文件。也可在 Actions 手动指定版本标签，已有标签会按对应提交重建。在分支上留空时读取 pubspec.yaml 的版本。运行编号用作 versionCode，发布前确保高于上一版。
 
-手动发布时在 PowerShell 执行以下命令，使用尚未推送的版本号，避免重复触发流水线。
+手动发布时在 PowerShell 执行以下命令，使用尚未推送的版本号，手动发布可能同时触发标签事件，流水线发现已有 Release 时会跳过，以保留手动上传的签名包。手动运行 Actions 则会重新发布，请先核对签名。
 
 ```powershell
 flutter pub get
