@@ -209,6 +209,7 @@ void main() {
       'offline': UpdateCheckOutcome.failed,
       'v1.0.0': UpdateCheckOutcome.upToDate,
       'v1.0.1': UpdateCheckOutcome.upToDate,
+      'v1.0.2': UpdateCheckOutcome.upToDate,
       'v1.1.0': UpdateCheckOutcome.updateAvailable,
     }.entries) {
       tag = pair.key;
@@ -285,7 +286,7 @@ void main() {
     expect(updater.downloads, 1);
   });
 
-  for (final tag in ['offline', 'v1.0.0', 'v1.0.1', 'v2.0.0', 'v2.1.0']) {
+  for (final tag in ['offline', 'v1.0.0', 'v1.0.1', 'v1.0.2', 'v2.0.0', 'v2.1.0']) {
     testWidgets('startup dialog $tag', (tester) async {
       final service = mock(() => tag);
       await tester.pumpWidget(
