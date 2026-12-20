@@ -56,4 +56,4 @@ Thumbs.db
 android/key.properties
 *.jks
 *.keystore
-*.apk
+/SHA256SUMS.txt

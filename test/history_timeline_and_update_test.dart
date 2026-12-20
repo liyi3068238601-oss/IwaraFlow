@@ -46,6 +46,17 @@ Map<String, dynamic> release(String tag, {String? digest}) => {
   ],
 };
 
+class _InstallTestService extends AppUpdateService {
+  _InstallTestService({required super.settings, required super.apkInstaller});
+
+  int downloads = 0;
+  @override
+  Future<String?> downloadApk(AppReleaseInfo release) async {
+    downloads++;
+    return '/updates/test.apk';
+  }
+}
+
 class _Adapter implements HttpClientAdapter {
   @override
   void close({bool force = false}) {}
@@ -125,6 +136,13 @@ void main() {
           .highlightQuery,
       'Dance',
     );
+    final highlighted = tester.widget<Text>(
+      find.byWidgetPredicate(
+        (w) => w is Text && w.textSpan?.toPlainText() == 'Dance',
+      ),
+    );
+    final match = (highlighted.textSpan! as TextSpan).children!.single;
+    expect(match.style?.color, isNotNull);
     await tester.enterText(field, 'missing');
     await tester.pumpAndSettle();
     await tester.tap(find.text('重置筛选'));
@@ -231,6 +249,41 @@ void main() {
     expect(await pending, isNull);
     expect(dir.listSync(recursive: true).whereType<File>(), isEmpty);
   });
+  testWidgets('retry after Android permission uses the downloaded package', (
+    tester,
+  ) async {
+    var attempts = 0;
+    final updater = _InstallTestService(
+      settings: settings,
+      apkInstaller: (path) async {
+        expect(path, '/updates/test.apk');
+        attempts++;
+        return attempts == 1 ? 'needs_permission' : 'started';
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (ctx) => TextButton(
+            onPressed: () => showAppUpdateDialog(
+              ctx,
+              AppReleaseInfo.fromGitHubJson(release('v2.0.0')),
+              service: updater,
+            ),
+            child: const Text('start'),
+          ),
+        ),
+      ),
+    );
+    for (final label in ['start', '下载并更新', '重新安装']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(attempts, 2);
+    expect(updater.downloads, 1);
+  });
+
   for (final tag in ['offline', 'v1.0.0', 'v2.0.0', 'v2.1.0']) {
     testWidgets('startup dialog $tag', (tester) async {
       final service = mock(() => tag);

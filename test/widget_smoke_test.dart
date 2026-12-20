@@ -13,6 +13,7 @@ import 'package:iwara_flow/data/models/comment.dart';
 import 'package:iwara_flow/data/models/download_task.dart';
 import 'package:iwara_flow/data/models/timeline_filter.dart';
 import 'package:iwara_flow/data/models/video.dart';
+import 'package:iwara_flow/data/services/app_update_service.dart';
 import 'package:iwara_flow/data/services/blocklist_service.dart';
 import 'package:iwara_flow/data/services/download_manager.dart';
 import 'package:iwara_flow/data/services/tag_dictionary_service.dart';
@@ -235,8 +236,21 @@ void main() {
       await downloadManager.init();
     });
 
+    var checks = 0;
+    final github = Dio();
+    github.interceptors.add(InterceptorsWrapper(onRequest: (request, handler) {
+      checks++;
+      expect(request.uri.host, 'api.github.com');
+      handler.resolve(Response(
+        requestOptions: request,
+        statusCode: 200,
+        data: {'tag_name': 'v1.0.1', 'body': '更新说明'},
+      ));
+    }));
     await tester.pumpWidget(
       IwaraFlowApp(
+        updateService: AppUpdateService(settings: settings, dio: github),
+        enableAutoUpdateCheck: true,
         settingsStore: settings,
         apiClient: apiClient,
         tagDictionary: dict,
@@ -246,6 +260,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+
+    expect(find.text('发现新版本'), findsOneWidget);
+    await tester.tap(find.text('暂不更新'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(checks, 1);
 
     // 验证底部 4 个主导航 Tab
     expect(find.text('发现'), findsOneWidget);

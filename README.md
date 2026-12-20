@@ -58,7 +58,7 @@ flutter build apk --release --split-per-abi --dart-define=cronetHttpNoPlay=true
 
 准备 Flutter stable、JDK 17 和 Android SDK。先同步 pubspec.yaml 和 IwaraConstants 的版本，递增构建号，提交并推送 main。客户端启动时查询最新正式版，只有用户选择更新才会下载。
 
-自动发布可执行 `git tag vX.Y.Z && git push origin vX.Y.Z`（替换实际版本，PowerShell 5.1 分两行执行）。Actions 检查代码、测试、构建通用 APK 并发布校验文件。也可在 Actions 选择已有版本标签手动重跑。运行编号用作 versionCode，发布前确保高于上一版。
+自动发布可执行 `git tag vX.Y.Z && git push origin vX.Y.Z`（替换实际版本，PowerShell 5.1 分两行执行）。Actions 检查代码、测试、构建通用 APK 并发布校验文件。也可在 Actions 手动指定版本标签，已有标签会按对应提交重建。在分支上留空时读取 pubspec.yaml 的版本。运行编号用作 versionCode，发布前确保高于上一版。
 
 手动发布时在 PowerShell 执行以下命令，使用尚未推送的版本号，避免重复触发流水线。
 
